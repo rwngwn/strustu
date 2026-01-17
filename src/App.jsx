@@ -29,6 +29,7 @@ import {
 import { getKrokiUrl, DEFAULT_DSL } from './services/kroki';
 import { parseDSLStructure } from './services/parser';
 import { injectThemeStyles } from './services/themeInjector';
+import { parsePositionsFromDSL, updateDSLWithPositions } from './services/beads';
 
 function App() {
   const [dsl, setDsl] = useState(DEFAULT_DSL);
@@ -42,12 +43,22 @@ function App() {
   const [showEditor, setShowEditor] = useState(true);
   const [showPreview, setShowPreview] = useState(true);
   const [showModifiers, setShowModifiers] = useState(true);
+  const [isPositionMode, setIsPositionMode] = useState(false);
+  const [positions, setPositions] = useState({});
+  const [draggingBead, setDraggingBead] = useState(null);
 
   const editorRef = useRef(null);
+  const previewRef = useRef(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  // Initial load: parse positions from DSL
+  useEffect(() => {
+    const initialPositions = parsePositionsFromDSL(dsl);
+    setPositions(initialPositions);
+  }, []);
 
   useEffect(() => {
     const handler = setTimeout(() => {
@@ -86,6 +97,36 @@ function App() {
 
   const toggleTheme = () => {
     setTheme(prev => prev === 'dark' ? 'light' : 'dark');
+  };
+
+  const handleBeadDragStart = (id, e) => {
+    e.preventDefault();
+    setDraggingBead(id);
+  };
+
+  const handleMouseMove = (e) => {
+    if (!draggingBead || !previewRef.current) return;
+
+    const rect = previewRef.current.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+
+    setPositions(prev => ({
+      ...prev,
+      [draggingBead]: { x: Math.round(x), y: Math.round(y) }
+    }));
+  };
+
+  const handleMouseUp = () => {
+    if (draggingBead) {
+      const updatedDsl = updateDSLWithPositions(dsl, positions);
+      setDsl(updatedDsl);
+      setDraggingBead(null);
+    }
+  };
+
+  const togglePositionMode = () => {
+    setIsPositionMode(!isPositionMode);
   };
 
   const navigateToLine = (line) => {
@@ -143,9 +184,13 @@ function App() {
             {showPreview ? <Monitor size={15} /> : <Eye size={15} />}
             Preview
           </button>
-          <button className="btn" onClick={toggleTheme}>
-            {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
-            {theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+          <button
+            className={`btn ${isPositionMode ? 'btn-active' : ''}`}
+            onClick={togglePositionMode}
+            title="Toggle Position Mode (Beads)"
+          >
+            <Zap size={15} color={isPositionMode ? 'var(--accent)' : 'currentColor'} />
+            Beads
           </button>
           <button className="btn btn-primary"><Maximize2 size={15} /> Present</button>
         </div>
@@ -297,25 +342,56 @@ function App() {
                 {structure.views[viewIndex] ? structure.views[viewIndex].key : 'Preview'}
               </div>
             </div>
-            <div className="preview-content" style={{
-              backgroundColor: theme === 'dark' ? '#0f1115' : '#f8fafc'
-            }}>
+            <div
+              className={`preview-content ${isPositionMode ? 'position-active' : ''}`}
+              ref={previewRef}
+              onMouseMove={handleMouseMove}
+              onMouseUp={handleMouseUp}
+              onMouseLeave={handleMouseUp}
+              style={{
+                backgroundColor: theme === 'dark' ? '#0f1115' : '#f8fafc',
+                position: 'relative'
+              }}
+            >
+              {isPositionMode && <div className="mode-badge">Position Mode</div>}
+
               {diagramUrl ? (
-                <img
-                  key={diagramUrl}
-                  src={diagramUrl}
-                  alt="C4 Diagram"
-                  style={{
-                    padding: '2rem',
-                    borderRadius: 'var(--radius-md)',
-                    boxShadow: theme === 'dark'
-                      ? '0 20px 50px rgba(0, 0, 0, 0.8)'
-                      : '0 10px 30px rgba(0, 0, 0, 0.1)',
-                    border: theme === 'dark'
-                      ? '1px solid rgba(255, 255, 255, 0.1)'
-                      : '1px solid rgba(0, 0, 0, 0.05)'
-                  }}
-                />
+                <>
+                  <img
+                    key={diagramUrl}
+                    src={diagramUrl}
+                    alt="C4 Diagram"
+                    style={{
+                      padding: '2rem',
+                      borderRadius: 'var(--radius-md)',
+                      boxShadow: theme === 'dark'
+                        ? '0 20px 50px rgba(0, 0, 0, 0.8)'
+                        : '0 10px 30px rgba(0, 0, 0, 0.1)',
+                      border: theme === 'dark'
+                        ? '1px solid rgba(255, 255, 255, 0.1)'
+                        : '1px solid rgba(0, 0, 0, 0.05)'
+                    }}
+                  />
+
+                  {isPositionMode && (
+                    <div className="preview-overlay">
+                      {/* Render beads for known elements */}
+                      {[...structure.systems, ...structure.containers, ...structure.components].map((el, i) => {
+                        const pos = positions[el.id] || { x: 100 + (i * 20), y: 100 + (i * 20) };
+                        return (
+                          <div
+                            key={el.id}
+                            className="bead"
+                            style={{ left: pos.x, top: pos.y }}
+                            onMouseDown={(e) => handleBeadDragStart(el.id, e)}
+                          >
+                            <div className="bead-label">{el.name}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
               ) : (
                 <div className="status">
                   <AlertCircle size={20} />

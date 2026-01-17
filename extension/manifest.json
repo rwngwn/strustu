@@ -1,0 +1,27 @@
+{
+    "manifest_version": 3,
+    "name": "C4 Editor Beads Companion",
+    "version": "1.0",
+    "description": "Companion extension for manual positioning in C4 Editor",
+    "permissions": [
+        "activeTab",
+        "storage"
+    ],
+    "action": {
+        "default_popup": "popup.html",
+        "default_icon": "icons/icon128.png"
+    },
+    "icons": {
+        "128": "icons/icon128.png"
+    },
+    "content_scripts": [
+        {
+            "matches": [
+                "http://localhost:5173/*"
+            ],
+            "js": [
+                "content.js"
+            ]
+        }
+    ]
+}
