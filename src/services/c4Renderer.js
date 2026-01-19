@@ -10,9 +10,9 @@ export const GROUP_STYLE = {
     borderRadius: '12px'
 };
 
-const NODE_WIDTH = 280;
-const NODE_HEIGHT = 160;
-const GROUP_PADDING = 80;
+export const NODE_WIDTH = 280;
+export const NODE_HEIGHT = 160;
+export const GROUP_PADDING = 80;
 
 /**
  * Calculate parent bounds based on visible children positions.

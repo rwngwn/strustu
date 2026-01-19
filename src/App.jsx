@@ -39,7 +39,7 @@ import 'reactflow/dist/style.css';
 import { DEFAULT_DSL } from './services/kroki';
 import { parseDSLStructure } from './services/parser';
 import { parsePositionsFromDSL, updateDSLWithPositions, updateDSLWithReparenting } from './services/beads';
-import { dslToReactFlow, applyAutoLayout, applyManualPositions, calculateGroupBounds } from './services/c4Renderer';
+import { dslToReactFlow, applyAutoLayout, applyManualPositions, calculateGroupBounds, NODE_WIDTH, NODE_HEIGHT, GROUP_PADDING } from './services/c4Renderer';
 
 // Import custom node types
 import PersonNode from './components/nodes/PersonNode';
@@ -164,7 +164,7 @@ function App() {
 
     setNodes((nds) => {
       const bounds = {};
-      const padding = 40;
+      const padding = GROUP_PADDING;
 
       // Calculate active bounds for all parents based on current child positions
       nds.map(n => n.id === node.id ? node : n).forEach((n) => {
@@ -173,8 +173,8 @@ function App() {
           if (!bounds[pId]) bounds[pId] = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
           bounds[pId].minX = Math.min(bounds[pId].minX, n.position.x);
           bounds[pId].minY = Math.min(bounds[pId].minY, n.position.y);
-          bounds[pId].maxX = Math.max(bounds[pId].maxX, n.position.x + (n.width || 240));
-          bounds[pId].maxY = Math.max(bounds[pId].maxY, n.position.y + (n.height || 140));
+          bounds[pId].maxX = Math.max(bounds[pId].maxX, n.position.x + (n.width || NODE_WIDTH));
+          bounds[pId].maxY = Math.max(bounds[pId].maxY, n.position.y + (n.height || NODE_HEIGHT));
         }
       });
 
@@ -183,18 +183,18 @@ function App() {
         const target = n.id === node.id ? node : n;
         if (target.type === 'group' && bounds[target.id]) {
           const b = bounds[target.id];
-          const newWidth = Math.max(b.maxX - b.minX + padding * 2, 280);
-          const newHeight = Math.max(b.maxY - b.minY + padding * 2, 160);
+          const newWidth = Math.max(b.maxX - b.minX + padding * 2, NODE_WIDTH + padding * 2);
+          const newHeight = Math.max(b.maxY - b.minY + padding * 2, NODE_HEIGHT + padding * 2);
 
-          // Shift detection: how much the children have pushed the boundaries
-          // outside the current padding-relative origin (0,0 of parent)
-          const shiftX = Math.min(b.minX - padding, 0);
-          const shiftY = Math.min(b.minY - padding, 0);
+          // Shift detection: align with calculateGroupBounds logic in c4Renderer
+          const shiftX = b.minX - padding;
+          const shiftY = b.minY - padding;
 
           return {
             ...target,
             width: newWidth,
             height: newHeight,
+            style: { ...target.style, width: newWidth, height: newHeight },
             position: {
               x: target.position.x + shiftX,
               y: target.position.y + shiftY
