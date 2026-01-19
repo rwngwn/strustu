@@ -26,14 +26,40 @@ import {
   PanelLeftClose,
   PanelRightClose
 } from 'lucide-react';
-import { getKrokiUrl, DEFAULT_DSL } from './services/kroki';
+import ReactFlow, {
+  Background,
+  Controls,
+  MiniMap,
+  useNodesState,
+  useEdgesState,
+  useReactFlow
+} from 'reactflow';
+import 'reactflow/dist/style.css';
+
+import { DEFAULT_DSL } from './services/kroki';
 import { parseDSLStructure } from './services/parser';
-import { injectThemeStyles } from './services/themeInjector';
-import { parsePositionsFromDSL, updateDSLWithPositions } from './services/beads';
+import { parsePositionsFromDSL, updateDSLWithPositions, updateDSLWithReparenting } from './services/beads';
+import { dslToReactFlow, applyAutoLayout, applyManualPositions, calculateGroupBounds } from './services/c4Renderer';
+
+// Import custom node types
+import PersonNode from './components/nodes/PersonNode';
+import SystemNode from './components/nodes/SystemNode';
+import ContainerNode from './components/nodes/ContainerNode';
+import ComponentNode from './components/nodes/ComponentNode';
+import GroupNode from './components/nodes/GroupNode';
+
+const nodeTypes = {
+  person: PersonNode,
+  system: SystemNode,
+  container: ContainerNode,
+  component: ComponentNode,
+  group: GroupNode
+};
+
+import initialPositions from './data/positions.json';
 
 function App() {
   const [dsl, setDsl] = useState(DEFAULT_DSL);
-  const [diagramUrl, setDiagramUrl] = useState('');
   const [isCompiling, setIsCompiling] = useState(false);
   const [viewIndex, setViewIndex] = useState(0);
   const [theme, setTheme] = useState('dark');
@@ -45,88 +71,79 @@ function App() {
   const [showModifiers, setShowModifiers] = useState(true);
   const [isPositionMode, setIsPositionMode] = useState(false);
   const [positions, setPositions] = useState({});
-  const [draggingBead, setDraggingBead] = useState(null);
+  const [viewPositions, setViewPositions] = useState(initialPositions || {});
+  const [showJsonEditor, setShowJsonEditor] = useState(false);
+
+  // React Flow state
+  const [nodes, setNodes, onNodesChange] = useNodesState([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState([]);
+  const { getIntersectingNodes, project } = useReactFlow();
 
   const editorRef = useRef(null);
-  const previewRef = useRef(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
-  // Initial load: parse positions from DSL
-  useEffect(() => {
-    const initialPositions = parsePositionsFromDSL(dsl);
-    setPositions(initialPositions);
-  }, []);
+  // No longer parsing positions from DSL comments
+  // Initial position parsing is now driven by the layout logic below
 
+  const skipNextCompileOverlay = useRef(false);
+
+  // 1. Parse DSL Structure (Expensive, only when DSL text changes)
   useEffect(() => {
     const handler = setTimeout(() => {
-      setIsCompiling(true);
-      // Inject theme-specific styles into the DSL
-      const themedDsl = injectThemeStyles(dsl, theme);
-      const url = getKrokiUrl(themedDsl);
+      if (!skipNextCompileOverlay.current) {
+        setIsCompiling(true);
+      }
+
+      console.log('App.jsx - Parsing DSL Structure...');
       const newStructure = parseDSLStructure(dsl);
       setStructure(newStructure);
+      prevDsl.current = dsl;
 
-      if (url && newStructure.views[viewIndex]) {
-        const viewKey = newStructure.views[viewIndex].key;
-        setDiagramUrl(`${url}?view-key=${encodeURIComponent(viewKey)}`);
-      } else if (url) {
-        setDiagramUrl(url);
-      } else {
-        setDiagramUrl('');
-      }
-      setTimeout(() => setIsCompiling(false), 300);
-    }, 1000);
+      setIsCompiling(false);
+      skipNextCompileOverlay.current = false;
+    }, 500);
 
     return () => clearTimeout(handler);
-  }, [dsl, viewIndex, theme]);
+  }, [dsl]);
 
+  const prevDsl = useRef('');
+
+  // 2. Generate React Flow nodes/edges (Fast, when Structure, View, or Positions change)
   useEffect(() => {
-    // Inject theme-specific styles into the DSL
-    const themedDsl = injectThemeStyles(dsl, theme);
-    const url = getKrokiUrl(themedDsl);
-    if (url && structure.views[viewIndex]) {
-      const viewKey = structure.views[viewIndex].key;
-      setDiagramUrl(`${url}?view-key=${encodeURIComponent(viewKey)}`);
-    } else if (url) {
-      setDiagramUrl(url);
+    if (!structure.views) return;
+    const currentViewKey = structure.views[viewIndex]?.key || 'default';
+
+    let { nodes: newNodes, edges: newEdges } = dslToReactFlow(structure, {}, viewIndex);
+
+    // Bootstrap positions if not present in viewPositions
+    if (!viewPositions[currentViewKey]) {
+      console.log(`App.jsx - Auto-bootstrapping layout for view: ${currentViewKey}`);
+      newNodes = applyAutoLayout(newNodes, newEdges, 'LR');
+
+      const bootstrappedPos = {};
+      newNodes.forEach(n => {
+        bootstrappedPos[n.data.name] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+      });
+
+      setViewPositions(prev => ({ ...prev, [currentViewKey]: bootstrappedPos }));
+      setPositions(bootstrappedPos);
+    } else {
+      setPositions(viewPositions[currentViewKey]);
     }
-  }, [viewIndex, theme, dsl, structure]);
+
+    // Apply current positions
+    newNodes = applyManualPositions(newNodes, viewPositions[currentViewKey] || {});
+
+    setNodes(newNodes);
+    setEdges(newEdges);
+    console.log('App.jsx - Layout updated');
+  }, [structure, viewIndex, viewPositions]);
 
   const toggleTheme = () => {
     setTheme(prev => prev === 'dark' ? 'light' : 'dark');
-  };
-
-  const handleBeadDragStart = (id, e) => {
-    e.preventDefault();
-    setDraggingBead(id);
-  };
-
-  const handleMouseMove = (e) => {
-    if (!draggingBead || !previewRef.current) return;
-
-    const rect = previewRef.current.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-
-    setPositions(prev => ({
-      ...prev,
-      [draggingBead]: { x: Math.round(x), y: Math.round(y) }
-    }));
-  };
-
-  const handleMouseUp = () => {
-    if (draggingBead) {
-      const updatedDsl = updateDSLWithPositions(dsl, positions);
-      setDsl(updatedDsl);
-      setDraggingBead(null);
-    }
-  };
-
-  const togglePositionMode = () => {
-    setIsPositionMode(!isPositionMode);
   };
 
   const navigateToLine = (line) => {
@@ -139,6 +156,109 @@ function App() {
 
   const toggleSection = (section) => {
     setExpandedSections(prev => ({ ...prev, [section]: !prev[section] }));
+  };
+
+  // Handle node drag - update parent bounds in real-time
+  const onNodeDrag = (event, node) => {
+    if (!node.parentNode && !nodes.some(n => n.parentNode === node.id)) return;
+
+    setNodes((nds) => {
+      const bounds = {};
+      const padding = 40;
+
+      // Calculate active bounds for all parents based on current child positions
+      nds.map(n => n.id === node.id ? node : n).forEach((n) => {
+        if (n.parentNode) {
+          const pId = n.parentNode;
+          if (!bounds[pId]) bounds[pId] = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+          bounds[pId].minX = Math.min(bounds[pId].minX, n.position.x);
+          bounds[pId].minY = Math.min(bounds[pId].minY, n.position.y);
+          bounds[pId].maxX = Math.max(bounds[pId].maxX, n.position.x + (n.width || 240));
+          bounds[pId].maxY = Math.max(bounds[pId].maxY, n.position.y + (n.height || 140));
+        }
+      });
+
+      // Adjust group sizes and handle expansion (top, left as well as bottom, right)
+      const stage1 = nds.map((n) => {
+        const target = n.id === node.id ? node : n;
+        if (target.type === 'group' && bounds[target.id]) {
+          const b = bounds[target.id];
+          const newWidth = Math.max(b.maxX - b.minX + padding * 2, 280);
+          const newHeight = Math.max(b.maxY - b.minY + padding * 2, 160);
+
+          // Shift detection: how much the children have pushed the boundaries
+          // outside the current padding-relative origin (0,0 of parent)
+          const shiftX = Math.min(b.minX - padding, 0);
+          const shiftY = Math.min(b.minY - padding, 0);
+
+          return {
+            ...target,
+            width: newWidth,
+            height: newHeight,
+            position: {
+              x: target.position.x + shiftX,
+              y: target.position.y + shiftY
+            },
+            data: { ...target.data, shiftX, shiftY }
+          };
+        }
+        return target;
+      });
+
+      // Compensate children for parent shifts
+      return stage1.map(n => {
+        if (n.parentNode) {
+          const parent = stage1.find(p => p.id === n.parentNode);
+          if (parent && parent.data && (parent.data.shiftX || parent.data.shiftY)) {
+            return {
+              ...n,
+              position: {
+                x: n.position.x - (parent.data.shiftX || 0),
+                y: n.position.y - (parent.data.shiftY || 0)
+              }
+            };
+          }
+        }
+        return n;
+      });
+    });
+  };
+
+  // Handle node drag end - update JSON Positions
+  const onNodeDragStop = (event, node) => {
+    const currentViewKey = structure.views[viewIndex]?.key || 'default';
+
+    setNodes((nds) => {
+      const updatedViewPos = { ...viewPositions[currentViewKey] };
+      // Freeze all current node positions into viewPositions
+      nds.forEach(n => {
+        if (n.data && n.data.name) {
+          updatedViewPos[n.data.name] = {
+            x: Math.round(n.position.x),
+            y: Math.round(n.position.y)
+          };
+        }
+      });
+
+      setViewPositions(prev => ({ ...prev, [currentViewKey]: updatedViewPos }));
+      return nds;
+    });
+  };
+
+  const handleSavePositions = () => {
+    const dataStr = JSON.stringify(viewPositions, null, 2);
+    const dataUri = 'data:application/json;charset=utf-8,' + encodeURIComponent(dataStr);
+
+    const exportFileDefaultName = 'positions.json';
+
+    const linkElement = document.createElement('a');
+    linkElement.setAttribute('href', dataUri);
+    linkElement.setAttribute('download', exportFileDefaultName);
+    linkElement.click();
+  };
+
+  const togglePositionMode = () => {
+    setIsPositionMode(!isPositionMode);
   };
 
   return (
@@ -184,13 +304,24 @@ function App() {
             {showPreview ? <Monitor size={15} /> : <Eye size={15} />}
             Preview
           </button>
+          <button className="btn" onClick={toggleTheme}>
+            {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+            {theme === 'dark' ? 'Light' : 'Dark'}
+          </button>
           <button
-            className={`btn ${isPositionMode ? 'btn-active' : ''}`}
-            onClick={togglePositionMode}
-            title="Toggle Position Mode (Beads)"
+            className={`btn ${showJsonEditor ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => setShowJsonEditor(!showJsonEditor)}
+            title="Toggle JSON Data"
           >
-            <Zap size={15} color={isPositionMode ? 'var(--accent)' : 'currentColor'} />
-            Beads
+            <Box size={15} />
+            Data
+          </button>
+          <button
+            className={`btn ${isPositionMode ? 'btn-danger' : 'btn-secondary'}`}
+            onClick={togglePositionMode}
+          >
+            <Settings2 size={15} />
+            {isPositionMode ? 'Stop Positioning' : 'Positions'}
           </button>
           <button className="btn btn-primary"><Maximize2 size={15} /> Present</button>
         </div>
@@ -305,30 +436,73 @@ function App() {
                 {isCompiling ? 'Synchronizing...' : 'Live Model'}
               </div>
             </div>
-            <div style={{ flex: 1 }}>
-              <Editor
-                height="100%"
-                defaultLanguage="javascript"
-                theme={theme === 'dark' ? 'vs-dark' : 'light'}
-                value={dsl}
-                onMount={(editor) => { editorRef.current = editor; }}
-                onChange={(value) => setDsl(value || '')}
-                options={{
-                  minimap: { enabled: false },
-                  fontSize: 13,
-                  fontFamily: "'JetBrains Mono', monospace",
-                  padding: { top: 20 },
-                  lineNumbers: 'on',
-                  glyphMargin: false,
-                  folding: true,
-                  lineDecorationsWidth: 10,
-                  lineNumbersMinChars: 3,
-                  scrollbar: {
-                    vertical: 'hidden',
-                    horizontal: 'hidden'
-                  }
-                }}
-              />
+
+            <div className="editor-split">
+              <div className="editor-partition">
+                <div className="editor-label-overlay">DSL</div>
+                <Editor
+                  height="100%"
+                  defaultLanguage="javascript"
+                  theme={theme === 'dark' ? 'vs-dark' : 'light'}
+                  value={dsl}
+                  onMount={(editor) => { editorRef.current = editor; }}
+                  onChange={(value) => setDsl(value || '')}
+                  options={{
+                    minimap: { enabled: false },
+                    fontSize: 13,
+                    fontFamily: "'JetBrains Mono', monospace",
+                    padding: { top: 30 },
+                    lineNumbers: 'on',
+                    glyphMargin: false,
+                    folding: true,
+                    lineDecorationsWidth: 10,
+                    lineNumbersMinChars: 3,
+                    scrollbar: {
+                      vertical: 'hidden',
+                      horizontal: 'hidden'
+                    }
+                  }}
+                />
+              </div>
+
+              {showJsonEditor && (
+                <>
+                  <div className="editor-divider"></div>
+                  <div className="editor-partition">
+                    <div className="editor-toolbar-overlay">
+                      <div className="editor-label-overlay">Positions (JSON)</div>
+                      <button className="icon-btn" onClick={handleSavePositions} title="Download/Save positions.json">
+                        <Download size={14} />
+                      </button>
+                    </div>
+                    <Editor
+                      height="100%"
+                      defaultLanguage="json"
+                      theme={theme === 'dark' ? 'vs-dark' : 'light'}
+                      value={JSON.stringify(viewPositions, null, 2)}
+                      onChange={(value) => {
+                        try {
+                          setViewPositions(JSON.parse(value));
+                        } catch (e) {
+                          // Ignore invalid JSON while typing
+                        }
+                      }}
+                      options={{
+                        minimap: { enabled: false },
+                        fontSize: 12,
+                        fontFamily: "'JetBrains Mono', monospace",
+                        padding: { top: 30 },
+                        lineNumbers: 'off',
+                        folding: true,
+                        scrollbar: {
+                          vertical: 'hidden',
+                          horizontal: 'hidden'
+                        }
+                      }}
+                    />
+                  </div>
+                </>
+              )}
             </div>
           </section>
         )}
@@ -342,60 +516,32 @@ function App() {
                 {structure.views[viewIndex] ? structure.views[viewIndex].key : 'Preview'}
               </div>
             </div>
-            <div
-              className={`preview-content ${isPositionMode ? 'position-active' : ''}`}
-              ref={previewRef}
-              onMouseMove={handleMouseMove}
-              onMouseUp={handleMouseUp}
-              onMouseLeave={handleMouseUp}
-              style={{
-                backgroundColor: theme === 'dark' ? '#0f1115' : '#f8fafc',
-                position: 'relative'
-              }}
-            >
-              {isPositionMode && <div className="mode-badge">Position Mode</div>}
-
-              {diagramUrl ? (
-                <>
-                  <img
-                    key={diagramUrl}
-                    src={diagramUrl}
-                    alt="C4 Diagram"
-                    style={{
-                      padding: '2rem',
-                      borderRadius: 'var(--radius-md)',
-                      boxShadow: theme === 'dark'
-                        ? '0 20px 50px rgba(0, 0, 0, 0.8)'
-                        : '0 10px 30px rgba(0, 0, 0, 0.1)',
-                      border: theme === 'dark'
-                        ? '1px solid rgba(255, 255, 255, 0.1)'
-                        : '1px solid rgba(0, 0, 0, 0.05)'
-                    }}
-                  />
-
-                  {isPositionMode && (
-                    <div className="preview-overlay">
-                      {/* Render beads for known elements */}
-                      {[...structure.systems, ...structure.containers, ...structure.components].map((el, i) => {
-                        const pos = positions[el.id] || { x: 100 + (i * 20), y: 100 + (i * 20) };
-                        return (
-                          <div
-                            key={el.id}
-                            className="bead"
-                            style={{ left: pos.x, top: pos.y }}
-                            onMouseDown={(e) => handleBeadDragStart(el.id, e)}
-                          >
-                            <div className="bead-label">{el.name}</div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="status">
-                  <AlertCircle size={20} />
-                  <span>Enter DSL to render diagram</span>
+            <div className="react-flow-wrapper" style={{ height: 'calc(100% - 60px)' }}>
+              <ReactFlow
+                nodes={nodes}
+                edges={edges}
+                onNodesChange={onNodesChange}
+                onEdgesChange={onEdgesChange}
+                onNodeDrag={onNodeDrag}
+                onNodeDragStop={onNodeDragStop}
+                nodeTypes={nodeTypes}
+                nodesDraggable={isPositionMode}
+                nodesConnectable={false}
+                elementsSelectable={isPositionMode}
+                fitView
+                fitViewOptions={{ padding: 0.2 }}
+                minZoom={0.1}
+                maxZoom={2}
+              >
+                <Background color={theme === 'dark' ? '#2a2f3a' : '#e2e8f0'} gap={16} />
+                <Controls />
+                {isPositionMode && (
+                  <div className="mode-badge">Position Mode</div>
+                )}
+              </ReactFlow>
+              {isCompiling && (
+                <div className="compile-overlay">
+                  <div className="spinner"></div>
                 </div>
               )}
             </div>
@@ -423,7 +569,7 @@ function App() {
           </aside>
         )}
       </main>
-    </div>
+    </div >
   );
 }
 
