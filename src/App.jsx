@@ -73,6 +73,12 @@ function App() {
   const [positions, setPositions] = useState({});
   const [viewPositions, setViewPositions] = useState(initialPositions || {});
   const [showJsonEditor, setShowJsonEditor] = useState(false);
+  const [edgeStyle, setEdgeStyle] = useState({
+    color: '#94a3b8',
+    labelColor: '#94a3b8',
+    fontSize: 11,
+    lineType: 'dashed'
+  });
 
   // React Flow state
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
@@ -116,7 +122,7 @@ function App() {
     if (!structure.views) return;
     const currentViewKey = structure.views[viewIndex]?.key || 'default';
 
-    let { nodes: newNodes, edges: newEdges } = dslToReactFlow(structure, {}, viewIndex);
+    let { nodes: newNodes, edges: newEdges } = dslToReactFlow(structure, {}, viewIndex, edgeStyle);
 
     // Bootstrap positions if not present in viewPositions
     if (!viewPositions[currentViewKey]) {
@@ -562,6 +568,57 @@ function App() {
                       <div className="color-swatch" style={{ background: '#3b82f6' }}></div>
                       <input className="input" style={{ flex: 1 }} defaultValue="#3b82f6" />
                     </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="section">
+                <div className="section-title"><Share2 size={12} /> Relationships</div>
+                <div className="control-group">
+                  <div className="field">
+                    <span className="label">Line Color</span>
+                    <div className="color-input-wrapper">
+                      <div className="color-swatch" style={{ background: edgeStyle.color }}></div>
+                      <input
+                        className="input"
+                        style={{ flex: 1 }}
+                        value={edgeStyle.color}
+                        onChange={(e) => setEdgeStyle(prev => ({ ...prev, color: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+                  <div className="field">
+                    <span className="label">Label Color</span>
+                    <div className="color-input-wrapper">
+                      <div className="color-swatch" style={{ background: edgeStyle.labelColor }}></div>
+                      <input
+                        className="input"
+                        style={{ flex: 1 }}
+                        value={edgeStyle.labelColor}
+                        onChange={(e) => setEdgeStyle(prev => ({ ...prev, labelColor: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+                  <div className="field">
+                    <span className="label">Font Size</span>
+                    <input
+                      type="number"
+                      className="input"
+                      value={edgeStyle.fontSize}
+                      onChange={(e) => setEdgeStyle(prev => ({ ...prev, fontSize: parseInt(e.target.value) || 11 }))}
+                    />
+                  </div>
+                  <div className="field">
+                    <span className="label">Line Type</span>
+                    <select
+                      className="select"
+                      value={edgeStyle.lineType}
+                      onChange={(e) => setEdgeStyle(prev => ({ ...prev, lineType: e.target.value }))}
+                    >
+                      <option value="normal">Normal</option>
+                      <option value="dotted">Dotted</option>
+                      <option value="dashed">Dashed</option>
+                    </select>
                   </div>
                 </div>
               </div>

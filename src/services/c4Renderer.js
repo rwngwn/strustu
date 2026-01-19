@@ -58,7 +58,21 @@ export const calculateGroupBounds = (nodes) => {
 /**
  * Convert DSL structure to React Flow nodes and edges
  */
-export const dslToReactFlow = (structure, positions = {}, viewIndex = 0) => {
+export const dslToReactFlow = (structure, positions = {}, viewIndex = 0, edgeStyle = {}) => {
+    const {
+        color = '#94a3b8',
+        labelColor = '#94a3b8',
+        fontSize = 11,
+        lineType = 'normal'
+    } = edgeStyle;
+
+    const getDashArray = (type) => {
+        if (type === 'dotted') return '2, 2';
+        if (type === 'dashed') return '10, 5';
+        return undefined;
+    };
+
+    const strokeDasharray = getDashArray(lineType);
     const currentView = structure.views[viewIndex] || { type: 'systemcontext', includes: ['*'], excludes: [] };
     const viewType = currentView.type;
     const viewTarget = currentView.target;
@@ -257,8 +271,8 @@ export const dslToReactFlow = (structure, positions = {}, viewIndex = 0) => {
                     label: `${index + 1}. ${step.description}`,
                     type: 'smoothstep',
                     animated: true,
-                    style: { stroke: '#3b82f6', strokeWidth: 3 },
-                    labelStyle: { fill: '#3b82f6', fontSize: 13, fontWeight: 'bold' },
+                    style: { stroke: color, strokeWidth: 3, strokeDasharray },
+                    labelStyle: { fill: labelColor, fontSize: fontSize + 2, fontWeight: 'bold' },
                     labelBgStyle: { fill: 'var(--bg-primary)', fillOpacity: 0.8 }
                 });
             }
@@ -308,8 +322,8 @@ export const dslToReactFlow = (structure, positions = {}, viewIndex = 0) => {
                         label: rel.description || '',
                         type: 'smoothstep',
                         animated: false,
-                        style: { stroke: '#94a3b8', strokeWidth: 2 },
-                        labelStyle: { fill: '#94a3b8', fontSize: 11 },
+                        style: { stroke: color, strokeWidth: 2, strokeDasharray },
+                        labelStyle: { fill: labelColor, fontSize: fontSize },
                         labelBgStyle: { fill: 'transparent' }
                     });
                 }
