@@ -1,4 +1,5 @@
 import dagre from 'dagre';
+import { MarkerType } from 'reactflow';
 import { slugify } from './parser';
 
 /**
@@ -58,7 +59,7 @@ export const calculateGroupBounds = (nodes) => {
 /**
  * Convert DSL structure to React Flow nodes and edges
  */
-export const dslToReactFlow = (structure, positions = {}, viewIndex = 0, edgeStyle = {}) => {
+export const dslToReactFlow = (structure, positions = { nodes: {}, edges: {} }, viewIndex = 0, edgeStyle = {}) => {
     const {
         color = '#94a3b8',
         labelColor = '#94a3b8',
@@ -226,7 +227,9 @@ export const dslToReactFlow = (structure, positions = {}, viewIndex = 0, edgeSty
 
         const nodeId = el.id;
         const type = el.c4Type;
-        const pos = positions[el.name] || { x: 0, y: 0 };
+        const nodePosData = positions.nodes?.[el.name] || {};
+        const pos = nodePosData.x !== undefined ? nodePosData : { x: 0, y: 0 };
+        const customStyle = nodePosData.style || {};
 
         const hasVisibleChildren = allElements.some(child => child.parentId === nodeId && visibleIds.has(child.id));
 
@@ -236,12 +239,13 @@ export const dslToReactFlow = (structure, positions = {}, viewIndex = 0, edgeSty
             position: pos,
             data: {
                 label: el.name,
-                description: el.description || '',
-                technology: el.technology || '',
+                description: nodePosData.description !== undefined ? nodePosData.description : (el.description || ''),
+                technology: nodePosData.technology !== undefined ? nodePosData.technology : (el.technology || ''),
                 tags: el.tags || [],
                 name: el.name,
                 baseId: el.baseId,
-                type: type
+                type: type,
+                style: customStyle
             },
             width: NODE_WIDTH,
             height: NODE_HEIGHT
@@ -262,6 +266,36 @@ export const dslToReactFlow = (structure, positions = {}, viewIndex = 0, edgeSty
             const targetNode = nodes.find(n => n.data.baseId === step.target || n.data.name === step.target || n.id === step.target);
 
             if (sourceNode && targetNode) {
+                const edgeKey = `${sourceNode.id}->${targetNode.id}`;
+                const specificStyle = (positions.edges && positions.edges[edgeKey]) || {};
+
+                const finalColor = specificStyle.color || color;
+                const finalLabelColor = specificStyle.labelColor || labelColor;
+                const finalFontSize = specificStyle.fontSize || fontSize;
+                const finalLineType = specificStyle.lineType || lineType;
+                const finalDashArray = getDashArray(finalLineType);
+                const finalThickness = specificStyle.thickness || 3;
+                const getMarkerType = (type) => {
+                    if (type === 'none') return null;
+                    if (type === 'arrow') return MarkerType.Arrow;
+                    if (type === 'arrowclosed') return MarkerType.ArrowClosed;
+                    if (type === 'circle') return MarkerType.Circle;
+                    if (type === 'diamond') return MarkerType.Diamond;
+                    return MarkerType.ArrowClosed;
+                };
+
+                const markerType = getMarkerType(specificStyle.markerEnd?.type || 'arrowclosed');
+                const markerEnd = markerType ? (specificStyle.markerEnd ? {
+                    ...specificStyle.markerEnd,
+                    type: markerType,
+                    color: specificStyle.markerEnd.color || finalColor
+                } : {
+                    type: MarkerType.ArrowClosed,
+                    width: 20,
+                    height: 20,
+                    color: finalColor
+                }) : undefined;
+
                 edges.push({
                     id: `step-${index}-${sourceNode.id}-${targetNode.id}`,
                     source: sourceNode.id,
@@ -271,9 +305,11 @@ export const dslToReactFlow = (structure, positions = {}, viewIndex = 0, edgeSty
                     label: `${index + 1}. ${step.description}`,
                     type: 'smoothstep',
                     animated: true,
-                    style: { stroke: color, strokeWidth: 3, strokeDasharray },
-                    labelStyle: { fill: labelColor, fontSize: fontSize + 2, fontWeight: 'bold' },
-                    labelBgStyle: { fill: 'var(--bg-primary)', fillOpacity: 0.8 }
+                    style: { stroke: finalColor, strokeWidth: finalThickness, strokeDasharray: finalDashArray },
+                    labelStyle: { fill: finalLabelColor, fontSize: finalFontSize + 2, fontWeight: 'bold' },
+                    labelBgStyle: { fill: 'var(--bg-primary)', fillOpacity: 0.8 },
+                    markerEnd,
+                    data: { sourceId: sourceNode.id, targetId: targetNode.id }
                 });
             }
         });
@@ -305,7 +341,7 @@ export const dslToReactFlow = (structure, positions = {}, viewIndex = 0, edgeSty
             const targetNode = findVisibleAncestor(rel.target);
 
             if (sourceNode && targetNode && sourceNode.id !== targetNode.id) {
-                const edgeKey = `${sourceNode.id}-${targetNode.id}`;
+                const edgeKey = `${sourceNode.id}->${targetNode.id}`;
                 const existingEdge = edges.find(e => e.source === sourceNode.id && e.target === targetNode.id);
 
                 if (existingEdge) {
@@ -313,6 +349,35 @@ export const dslToReactFlow = (structure, positions = {}, viewIndex = 0, edgeSty
                         existingEdge.label += `, ${rel.description}`;
                     }
                 } else {
+                    const specificStyle = (positions.edges && positions.edges[edgeKey]) || {};
+
+                    const finalColor = specificStyle.color || color;
+                    const finalLabelColor = specificStyle.labelColor || labelColor;
+                    const finalFontSize = specificStyle.fontSize || fontSize;
+                    const finalLineType = specificStyle.lineType || lineType;
+                    const finalDashArray = getDashArray(finalLineType);
+                    const finalThickness = specificStyle.thickness || 2;
+                    const getMarkerType = (type) => {
+                        if (type === 'none') return null;
+                        if (type === 'arrow') return MarkerType.Arrow;
+                        if (type === 'arrowclosed') return MarkerType.ArrowClosed;
+                        if (type === 'circle') return MarkerType.Circle;
+                        if (type === 'diamond') return MarkerType.Diamond;
+                        return MarkerType.ArrowClosed;
+                    };
+
+                    const markerType = getMarkerType(specificStyle.markerEnd?.type || 'arrowclosed');
+                    const markerEnd = markerType ? (specificStyle.markerEnd ? {
+                        ...specificStyle.markerEnd,
+                        type: markerType,
+                        color: specificStyle.markerEnd.color || finalColor
+                    } : {
+                        type: MarkerType.ArrowClosed,
+                        width: 20,
+                        height: 20,
+                        color: finalColor
+                    }) : undefined;
+
                     edges.push({
                         id: `e${index}-${sourceNode.id}-${targetNode.id}`,
                         source: sourceNode.id,
@@ -322,9 +387,11 @@ export const dslToReactFlow = (structure, positions = {}, viewIndex = 0, edgeSty
                         label: rel.description || '',
                         type: 'smoothstep',
                         animated: false,
-                        style: { stroke: color, strokeWidth: 2, strokeDasharray },
-                        labelStyle: { fill: labelColor, fontSize: fontSize },
-                        labelBgStyle: { fill: 'transparent' }
+                        style: { stroke: finalColor, strokeWidth: finalThickness, strokeDasharray: finalDashArray },
+                        labelStyle: { fill: finalLabelColor, fontSize: finalFontSize },
+                        labelBgStyle: { fill: 'transparent' },
+                        markerEnd,
+                        data: { sourceId: sourceNode.id, targetId: targetNode.id }
                     });
                 }
             }
@@ -406,14 +473,9 @@ export const applyAutoLayout = (nodes, edges, direction = 'LR') => {
 
     // 4. Run layout with error handling
     try {
-        console.log('[Layout] Final Dagre Graph Nodes:', dagreGraph.nodes());
-        console.log('[Layout] Final Dagre Graph Parents:', dagreGraph.children());
         dagre.layout(dagreGraph);
     } catch (err) {
-        console.error('[Layout] Dagre layout failed:', err);
-
         // --- FALLBACK: Try flat layout if compound failed ---
-        console.warn('[Layout] Retrying with flat graph (no parents)...');
         const flatGraph = new dagre.graphlib.Graph();
         flatGraph.setGraph({ rankdir: direction, nodesep: 100, ranksep: 200 });
         flatGraph.setDefaultEdgeLabel(() => ({}));
@@ -503,10 +565,15 @@ export const applyAutoLayout = (nodes, edges, direction = 'LR') => {
 export const applyManualPositions = (nodes, positions) => {
     // 1. Assign positions to children (relative to parent if they have one)
     let processedNodes = nodes.map(node => {
-        if (positions[node.data.name]) {
+        if (positions.nodes?.[node.data.name]) {
+            const nodeData = positions.nodes[node.data.name];
             return {
                 ...node,
-                position: { ...positions[node.data.name] }
+                position: { x: nodeData.x, y: nodeData.y },
+                data: {
+                    ...node.data,
+                    style: nodeData.style || {}
+                }
             };
         }
         return { ...node };

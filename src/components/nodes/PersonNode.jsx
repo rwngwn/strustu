@@ -2,8 +2,24 @@ import React from 'react';
 import { Handle, Position } from 'reactflow';
 
 const PersonNode = ({ data, selected }) => {
+    const nodeStyle = data.style || {};
+    const shape = nodeStyle.shape || 'rounded-rectangle';
+
     return (
-        <div className={`c4-node c4-person ${selected ? 'selected' : ''}`}>
+        <div
+            className={`c4-node c4-person ${shape} ${selected ? 'selected' : ''}`}
+            style={{
+                background: nodeStyle.backgroundColor,
+                borderColor: nodeStyle.borderColor,
+                color: nodeStyle.color,
+                borderStyle: nodeStyle.borderStyle,
+                borderWidth: nodeStyle.borderWidth ? `${nodeStyle.borderWidth}px` : undefined,
+                borderRadius: shape === 'rounded-rectangle' ? '12px' : shape === 'cylinder' ? '0' : '4px'
+            }}
+        >
+            {shape === 'cylinder' && (
+                <div className="cylinder-top" style={{ backgroundColor: nodeStyle.backgroundColor || 'inherit', borderColor: nodeStyle.borderColor || 'inherit' }}></div>
+            )}
             <Handle type="target" position={Position.Top} />
 
             {/* Person silhouette shape */}
@@ -30,6 +46,9 @@ const PersonNode = ({ data, selected }) => {
             </div>
 
             <Handle type="source" position={Position.Bottom} />
+            {shape === 'cylinder' && (
+                <div className="cylinder-bottom" style={{ backgroundColor: nodeStyle.backgroundColor || 'inherit', borderColor: nodeStyle.borderColor || 'inherit' }}></div>
+            )}
         </div>
     );
 };

@@ -32,7 +32,8 @@ import ReactFlow, {
   MiniMap,
   useNodesState,
   useEdgesState,
-  useReactFlow
+  useReactFlow,
+  MarkerType
 } from 'reactflow';
 import 'reactflow/dist/style.css';
 
@@ -58,6 +59,21 @@ const nodeTypes = {
 
 import initialPositions from './data/positions.json';
 
+const DEFAULT_COLORS = {
+  person: '#08427b',
+  system: '#1168bd',
+  container: '#438dd5',
+  component: '#85bbf0',
+  group: '#f8fafc',
+  existing: '#64748b',
+  database: '#8b5cf6'
+};
+
+const PALETTE = [
+  '#1168bd', '#08427b', '#438dd5', '#85bbf0', '#8b5cf6', '#64748b',
+  '#ffffff', '#000000', '#ef4444', '#22c55e', '#eab308'
+];
+
 function App() {
   const [dsl, setDsl] = useState(DEFAULT_DSL);
   const [isCompiling, setIsCompiling] = useState(false);
@@ -71,8 +87,19 @@ function App() {
   const [showModifiers, setShowModifiers] = useState(true);
   const [isPositionMode, setIsPositionMode] = useState(false);
   const [positions, setPositions] = useState({});
-  const [viewPositions, setViewPositions] = useState(initialPositions || {});
+  const [viewPositions, setViewPositions] = useState(() => {
+    const saved = localStorage.getItem('c4edit_positions');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error('Failed to parse saved positions', e);
+      }
+    }
+    return initialPositions || {};
+  });
   const [showJsonEditor, setShowJsonEditor] = useState(false);
+  const [selectedElement, setSelectedElement] = useState(null); // { id, type: 'node' | 'edge', data }
   const [edgeStyle, setEdgeStyle] = useState({
     color: '#94a3b8',
     labelColor: '#94a3b8',
@@ -91,6 +118,11 @@ function App() {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
+  // Auto-save to LocalStorage
+  useEffect(() => {
+    localStorage.setItem('c4edit_positions', JSON.stringify(viewPositions));
+  }, [viewPositions]);
+
   // No longer parsing positions from DSL comments
   // Initial position parsing is now driven by the layout logic below
 
@@ -103,7 +135,6 @@ function App() {
         setIsCompiling(true);
       }
 
-      console.log('App.jsx - Parsing DSL Structure...');
       const newStructure = parseDSLStructure(dsl);
       setStructure(newStructure);
       prevDsl.current = dsl;
@@ -122,22 +153,40 @@ function App() {
     if (!structure.views) return;
     const currentViewKey = structure.views[viewIndex]?.key || 'default';
 
-    let { nodes: newNodes, edges: newEdges } = dslToReactFlow(structure, {}, viewIndex, edgeStyle);
+    // Migrate old flat format to new { nodes, edges } format
+    const currentViewData = viewPositions[currentViewKey] || { nodes: {}, edges: {} };
+    const normalizedViewData = currentViewData.nodes ? currentViewData : { nodes: currentViewData, edges: {} };
 
-    // Bootstrap positions if not present in viewPositions
-    if (!viewPositions[currentViewKey]) {
-      console.log(`App.jsx - Auto-bootstrapping layout for view: ${currentViewKey}`);
+    let { nodes: newNodes, edges: newEdges } = dslToReactFlow(structure, normalizedViewData, viewIndex, edgeStyle);
+
+    // Bootstrap positions if not present AND we have elements to work with
+    const hasElements = structure.people.length > 0 || structure.systems.length > 0;
+    if (Object.keys(normalizedViewData.nodes).length === 0 && hasElements && newNodes.length > 0) {
       newNodes = applyAutoLayout(newNodes, newEdges, 'LR');
 
       const bootstrappedPos = {};
       newNodes.forEach(n => {
-        bootstrappedPos[n.data.name] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+        if (n.data && n.data.name) {
+          bootstrappedPos[n.data.name] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+        }
       });
 
-      setViewPositions(prev => ({ ...prev, [currentViewKey]: bootstrappedPos }));
-      setPositions(bootstrappedPos);
+      if (Object.keys(bootstrappedPos).length > 0) {
+        const updatedViewData = { nodes: bootstrappedPos, edges: normalizedViewData.edges || {} };
+        setViewPositions(prev => ({ ...prev, [currentViewKey]: updatedViewData }));
+        setPositions(bootstrappedPos);
+      }
     } else {
-      setPositions(viewPositions[currentViewKey]);
+      setPositions(normalizedViewData.nodes);
+    }
+
+    // Clear selection if element no longer exists
+    if (selectedElement) {
+      if (selectedElement.type === 'node') {
+        if (!newNodes.find(n => n.id === selectedElement.id)) setSelectedElement(null);
+      } else if (selectedElement.type === 'edge') {
+        if (!newEdges.find(e => e.id === selectedElement.id)) setSelectedElement(null);
+      }
     }
 
     // Apply current positions
@@ -145,7 +194,6 @@ function App() {
 
     setNodes(newNodes);
     setEdges(newEdges);
-    console.log('App.jsx - Layout updated');
   }, [structure, viewIndex, viewPositions]);
 
   const toggleTheme = () => {
@@ -235,20 +283,37 @@ function App() {
     const currentViewKey = structure.views[viewIndex]?.key || 'default';
 
     setNodes((nds) => {
-      const updatedViewPos = { ...viewPositions[currentViewKey] };
+      const currentViewData = viewPositions[currentViewKey] || { nodes: {}, edges: {} };
+      const normalizedViewData = currentViewData.nodes ? currentViewData : { nodes: currentViewData, edges: {} };
+      const updatedNodes = { ...normalizedViewData.nodes };
+
       // Freeze all current node positions into viewPositions
       nds.forEach(n => {
         if (n.data && n.data.name) {
-          updatedViewPos[n.data.name] = {
+          updatedNodes[n.data.name] = {
+            ...updatedNodes[n.data.name],
             x: Math.round(n.position.x),
             y: Math.round(n.position.y)
           };
         }
       });
 
-      setViewPositions(prev => ({ ...prev, [currentViewKey]: updatedViewPos }));
+      const updatedViewData = { ...normalizedViewData, nodes: updatedNodes };
+      setViewPositions(prev => ({ ...prev, [currentViewKey]: updatedViewData }));
       return nds;
     });
+  };
+
+  const onNodeClick = (event, node) => {
+    setSelectedElement({ id: node.id, type: 'node', data: node.data });
+  };
+
+  const onEdgeClick = (event, edge) => {
+    setSelectedElement({ id: edge.id, type: 'edge', data: edge });
+  };
+
+  const onPaneClick = () => {
+    setSelectedElement(null);
   };
 
   const handleSavePositions = () => {
@@ -261,6 +326,23 @@ function App() {
     linkElement.setAttribute('href', dataUri);
     linkElement.setAttribute('download', exportFileDefaultName);
     linkElement.click();
+  };
+
+  const handleLoadPositions = (event) => {
+    const file = event.target.files[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        try {
+          const json = JSON.parse(e.target.result);
+          setViewPositions(json);
+        } catch (err) {
+          console.error('Failed to parse loaded positions', err);
+          alert('Failed to load positions: Invalid JSON');
+        }
+      };
+      reader.readAsText(file);
+    }
   };
 
   const togglePositionMode = () => {
@@ -370,7 +452,15 @@ function App() {
                 {expandedSections.people && (
                   <div style={{ marginLeft: '0.5rem' }}>
                     {structure.people.map((p, i) => (
-                      <div key={i} className="file-item" onClick={() => navigateToLine(p.line)}>
+                      <div
+                        key={i}
+                        className={`file-item ${selectedElement?.data?.name === p.name ? 'active' : ''}`}
+                        onClick={() => {
+                          navigateToLine(p.line);
+                          const node = nodes.find(n => n.data.name === p.name);
+                          if (node) setSelectedElement({ id: node.id, type: 'node', data: node.data });
+                        }}
+                      >
                         <Users size={14} /> {p.name}
                       </div>
                     ))}
@@ -387,7 +477,15 @@ function App() {
                 {expandedSections.systems && (
                   <div style={{ marginLeft: '0.5rem' }}>
                     {structure.systems.map((s, i) => (
-                      <div key={i} className="file-item" onClick={() => navigateToLine(s.line)}>
+                      <div
+                        key={i}
+                        className={`file-item ${selectedElement?.data?.name === s.name ? 'active' : ''}`}
+                        onClick={() => {
+                          navigateToLine(s.line);
+                          const node = nodes.find(n => n.data.name === s.name);
+                          if (node) setSelectedElement({ id: node.id, type: 'node', data: node.data });
+                        }}
+                      >
                         <Cpu size={14} /> {s.name}
                       </div>
                     ))}
@@ -404,7 +502,15 @@ function App() {
                 {expandedSections.containers && (
                   <div style={{ marginLeft: '0.5rem' }}>
                     {structure.containers.map((c, i) => (
-                      <div key={i} className="file-item" onClick={() => navigateToLine(c.line)}>
+                      <div
+                        key={i}
+                        className={`file-item ${selectedElement?.data?.name === c.name ? 'active' : ''}`}
+                        onClick={() => {
+                          navigateToLine(c.line);
+                          const node = nodes.find(n => n.data.name === c.name);
+                          if (node) setSelectedElement({ id: node.id, type: 'node', data: node.data });
+                        }}
+                      >
                         <Database size={14} /> {c.name}
                       </div>
                     ))}
@@ -421,7 +527,15 @@ function App() {
                 {expandedSections.components && (
                   <div style={{ marginLeft: '0.5rem' }}>
                     {structure.components.map((c, i) => (
-                      <div key={i} className="file-item" onClick={() => navigateToLine(c.line)}>
+                      <div
+                        key={i}
+                        className={`file-item ${selectedElement?.data?.name === c.name ? 'active' : ''}`}
+                        onClick={() => {
+                          navigateToLine(c.line);
+                          const node = nodes.find(n => n.data.name === c.name);
+                          if (node) setSelectedElement({ id: node.id, type: 'node', data: node.data });
+                        }}
+                      >
                         <Cpu size={14} /> {c.name}
                       </div>
                     ))}
@@ -477,9 +591,21 @@ function App() {
                   <div className="editor-partition">
                     <div className="editor-toolbar-overlay">
                       <div className="editor-label-overlay">Positions (JSON)</div>
-                      <button className="icon-btn" onClick={handleSavePositions} title="Download/Save positions.json">
-                        <Download size={14} />
-                      </button>
+                      <div style={{ display: 'flex', gap: '4px' }}>
+                        <button className="icon-btn" onClick={() => document.getElementById('load-positions').click()} title="Load positions.json">
+                          <Upload size={14} />
+                        </button>
+                        <input
+                          type="file"
+                          id="load-positions"
+                          style={{ display: 'none' }}
+                          accept=".json"
+                          onChange={handleLoadPositions}
+                        />
+                        <button className="icon-btn" onClick={handleSavePositions} title="Download/Save positions.json">
+                          <Download size={14} />
+                        </button>
+                      </div>
                     </div>
                     <Editor
                       height="100%"
@@ -530,10 +656,13 @@ function App() {
                 onEdgesChange={onEdgesChange}
                 onNodeDrag={onNodeDrag}
                 onNodeDragStop={onNodeDragStop}
+                onNodeClick={onNodeClick}
+                onEdgeClick={onEdgeClick}
+                onPaneClick={onPaneClick}
                 nodeTypes={nodeTypes}
                 nodesDraggable={isPositionMode}
                 nodesConnectable={false}
-                elementsSelectable={isPositionMode}
+                elementsSelectable={true}
                 fitView
                 fitViewOptions={{ padding: 0.2 }}
                 minZoom={0.1}
@@ -559,69 +688,631 @@ function App() {
           <aside className="panel panel-right">
             <div className="panel-header">Diagram Modifiers</div>
             <div className="scroll-area">
-              <div className="section">
-                <div className="section-title"><Palette size={12} /> Aesthetics</div>
-                <div className="control-group">
-                  <div className="field">
-                    <span className="label">Primary Accent</span>
-                    <div className="color-input-wrapper">
-                      <div className="color-swatch" style={{ background: '#3b82f6' }}></div>
-                      <input className="input" style={{ flex: 1 }} defaultValue="#3b82f6" />
+              {!selectedElement ? (
+                <>
+                  <div className="section">
+                    <div className="section-title"><Palette size={12} /> Aesthetics</div>
+                    <div className="control-group">
+                      <div className="field">
+                        <span className="label">Primary Accent</span>
+                        <div className="color-input-wrapper">
+                          <div className="color-swatch" style={{ background: '#3b82f6' }}></div>
+                          <input className="input" style={{ flex: 1 }} defaultValue="#3b82f6" />
+                        </div>
+                      </div>
                     </div>
                   </div>
-                </div>
-              </div>
 
-              <div className="section">
-                <div className="section-title"><Share2 size={12} /> Relationships</div>
-                <div className="control-group">
-                  <div className="field">
-                    <span className="label">Line Color</span>
-                    <div className="color-input-wrapper">
-                      <div className="color-swatch" style={{ background: edgeStyle.color }}></div>
-                      <input
-                        className="input"
-                        style={{ flex: 1 }}
-                        value={edgeStyle.color}
-                        onChange={(e) => setEdgeStyle(prev => ({ ...prev, color: e.target.value }))}
-                      />
+                  <div className="section">
+                    <div className="section-title"><Share2 size={12} /> Global Relationship Style</div>
+                    <div className="control-group">
+                      <div className="field">
+                        <span className="label">Line Color</span>
+                        <div className="color-input-wrapper">
+                          <div className="color-swatch" style={{ background: edgeStyle.color }}></div>
+                          <input
+                            className="input"
+                            style={{ flex: 1 }}
+                            value={edgeStyle.color}
+                            onChange={(e) => setEdgeStyle(prev => ({ ...prev, color: e.target.value }))}
+                          />
+                        </div>
+                      </div>
+                      <div className="field">
+                        <span className="label">Label Color</span>
+                        <div className="color-input-wrapper">
+                          <div className="color-swatch" style={{ background: edgeStyle.labelColor }}></div>
+                          <input
+                            className="input"
+                            style={{ flex: 1 }}
+                            value={edgeStyle.labelColor}
+                            onChange={(e) => setEdgeStyle(prev => ({ ...prev, labelColor: e.target.value }))}
+                          />
+                        </div>
+                      </div>
+                      <div className="field">
+                        <span className="label">Font Size</span>
+                        <input
+                          type="number"
+                          className="input"
+                          value={edgeStyle.fontSize}
+                          onChange={(e) => setEdgeStyle(prev => ({ ...prev, fontSize: parseInt(e.target.value) || 11 }))}
+                        />
+                      </div>
+                      <div className="field">
+                        <span className="label">Line Type</span>
+                        <select
+                          className="select"
+                          value={edgeStyle.lineType}
+                          onChange={(e) => setEdgeStyle(prev => ({ ...prev, lineType: e.target.value }))}
+                        >
+                          <option value="normal">Normal</option>
+                          <option value="dotted">Dotted</option>
+                          <option value="dashed">Dashed</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div style={{ padding: '0 1rem 1rem', fontSize: '11px', color: 'var(--text-muted)' }}>
+                      Click on a relationship to style it individually.
                     </div>
                   </div>
-                  <div className="field">
-                    <span className="label">Label Color</span>
-                    <div className="color-input-wrapper">
-                      <div className="color-swatch" style={{ background: edgeStyle.labelColor }}></div>
+                </>
+              ) : selectedElement.type === 'edge' ? (
+                <div className="section">
+                  <div className="section-title"><Share2 size={12} /> Relationship Style</div>
+                  <div className="control-group">
+                    <div style={{ fontSize: '12px', color: 'var(--text-primary)', marginBottom: '0.5rem' }}>
+                      <strong>ID:</strong> {selectedElement.id}
+                    </div>
+                    <div className="field">
+                      <span className="label">Color</span>
+                      <div className="color-input-wrapper">
+                        <div
+                          className="color-swatch"
+                          style={{
+                            background: viewPositions[structure.views[viewIndex]?.key || 'default']?.edges?.[selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId]?.color || edgeStyle.color
+                          }}
+                        ></div>
+                        <input
+                          className="input"
+                          style={{ flex: 1 }}
+                          value={viewPositions[structure.views[viewIndex]?.key || 'default']?.edges?.[selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId]?.color || ''}
+                          placeholder={edgeStyle.color}
+                          onChange={(e) => {
+                            const viewKey = structure.views[viewIndex]?.key || 'default';
+                            const edgeKey = selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId;
+                            const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                            const updatedEdges = { ...currentViewData.edges };
+                            updatedEdges[edgeKey] = { ...updatedEdges[edgeKey], color: e.target.value };
+                            setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, edges: updatedEdges } }));
+                          }}
+                        />
+                      </div>
+                      <div className="color-palette" style={{ display: 'flex', gap: '4px', marginTop: '4px', flexWrap: 'wrap' }}>
+                        {PALETTE.map(c => (
+                          <div
+                            key={c}
+                            className="palette-swatch"
+                            style={{ width: '16px', height: '16px', borderRadius: '4px', background: c, cursor: 'pointer', border: '1px solid var(--border)' }}
+                            onClick={() => {
+                              const viewKey = structure.views[viewIndex]?.key || 'default';
+                              const edgeKey = selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId;
+                              const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                              const updatedEdges = { ...currentViewData.edges };
+                              updatedEdges[edgeKey] = { ...updatedEdges[edgeKey], color: c };
+                              setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, edges: updatedEdges } }));
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="field">
+                      <span className="label">Label Color</span>
+                      <div className="color-input-wrapper">
+                        <div
+                          className="color-swatch"
+                          style={{
+                            background: viewPositions[structure.views[viewIndex]?.key || 'default']?.edges?.[selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId]?.labelColor || edgeStyle.labelColor
+                          }}
+                        ></div>
+                        <input
+                          className="input"
+                          style={{ flex: 1 }}
+                          value={viewPositions[structure.views[viewIndex]?.key || 'default']?.edges?.[selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId]?.labelColor || ''}
+                          placeholder={edgeStyle.labelColor}
+                          onChange={(e) => {
+                            const viewKey = structure.views[viewIndex]?.key || 'default';
+                            const edgeKey = selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId;
+                            const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                            const updatedEdges = { ...currentViewData.edges };
+                            updatedEdges[edgeKey] = { ...updatedEdges[edgeKey], labelColor: e.target.value };
+                            setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, edges: updatedEdges } }));
+                          }}
+                        />
+                      </div>
+                      <div className="color-palette" style={{ display: 'flex', gap: '4px', marginTop: '4px', flexWrap: 'wrap' }}>
+                        {PALETTE.map(c => (
+                          <div
+                            key={c}
+                            className="palette-swatch"
+                            style={{ width: '16px', height: '16px', borderRadius: '4px', background: c, cursor: 'pointer', border: '1px solid var(--border)' }}
+                            onClick={() => {
+                              const viewKey = structure.views[viewIndex]?.key || 'default';
+                              const edgeKey = selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId;
+                              const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                              const updatedEdges = { ...currentViewData.edges };
+                              updatedEdges[edgeKey] = { ...updatedEdges[edgeKey], labelColor: c };
+                              setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, edges: updatedEdges } }));
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                    <div className="field">
+                      <span className="label">Font Size</span>
                       <input
+                        type="number"
                         className="input"
-                        style={{ flex: 1 }}
-                        value={edgeStyle.labelColor}
-                        onChange={(e) => setEdgeStyle(prev => ({ ...prev, labelColor: e.target.value }))}
+                        value={viewPositions[structure.views[viewIndex]?.key || 'default']?.edges?.[selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId]?.fontSize || ''}
+                        placeholder={edgeStyle.fontSize}
+                        onChange={(e) => {
+                          const viewKey = structure.views[viewIndex]?.key || 'default';
+                          const edgeKey = selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId;
+                          const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                          const updatedEdges = { ...currentViewData.edges };
+                          updatedEdges[edgeKey] = { ...updatedEdges[edgeKey], fontSize: parseInt(e.target.value) || undefined };
+                          setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, edges: updatedEdges } }));
+                        }}
                       />
                     </div>
-                  </div>
-                  <div className="field">
-                    <span className="label">Font Size</span>
-                    <input
-                      type="number"
-                      className="input"
-                      value={edgeStyle.fontSize}
-                      onChange={(e) => setEdgeStyle(prev => ({ ...prev, fontSize: parseInt(e.target.value) || 11 }))}
-                    />
-                  </div>
-                  <div className="field">
-                    <span className="label">Line Type</span>
-                    <select
-                      className="select"
-                      value={edgeStyle.lineType}
-                      onChange={(e) => setEdgeStyle(prev => ({ ...prev, lineType: e.target.value }))}
+                    <div className="field">
+                      <span className="label">Line Type</span>
+                      <select
+                        className="select"
+                        value={viewPositions[structure.views[viewIndex]?.key || 'default']?.edges?.[selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId]?.lineType || ''}
+                        onChange={(e) => {
+                          const viewKey = structure.views[viewIndex]?.key || 'default';
+                          const edgeKey = selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId;
+                          const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                          const updatedEdges = { ...currentViewData.edges };
+                          updatedEdges[edgeKey] = { ...updatedEdges[edgeKey], lineType: e.target.value || undefined };
+                          setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, edges: updatedEdges } }));
+                        }}
+                      >
+                        <option value="">Default ({edgeStyle.lineType})</option>
+                        <option value="normal">Normal</option>
+                        <option value="dotted">Dotted</option>
+                        <option value="dashed">Dashed</option>
+                      </select>
+                    </div>
+                    <div className="field">
+                      <span className="label">Thickness</span>
+                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                        <input
+                          type="range"
+                          min="1"
+                          max="10"
+                          step="1"
+                          style={{ flex: 1 }}
+                          value={viewPositions[structure.views[viewIndex]?.key || 'default']?.edges?.[selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId]?.thickness || 2}
+                          onChange={(e) => {
+                            const viewKey = structure.views[viewIndex]?.key || 'default';
+                            const edgeKey = selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId;
+                            const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                            const updatedEdges = { ...currentViewData.edges };
+                            updatedEdges[edgeKey] = { ...updatedEdges[edgeKey], thickness: parseInt(e.target.value) };
+                            setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, edges: updatedEdges } }));
+                          }}
+                        />
+                        <input
+                          type="number"
+                          className="input"
+                          style={{ width: '50px', padding: '2px 4px' }}
+                          min="1"
+                          max="20"
+                          value={viewPositions[structure.views[viewIndex]?.key || 'default']?.edges?.[selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId]?.thickness || 2}
+                          onChange={(e) => {
+                            const viewKey = structure.views[viewIndex]?.key || 'default';
+                            const edgeKey = selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId;
+                            const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                            const updatedEdges = { ...currentViewData.edges };
+                            updatedEdges[edgeKey] = { ...updatedEdges[edgeKey], thickness: parseInt(e.target.value) || 2 };
+                            setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, edges: updatedEdges } }));
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <div className="field">
+                      <span className="label">Arrowhead Type</span>
+                      <select
+                        className="select"
+                        value={viewPositions[structure.views[viewIndex]?.key || 'default']?.edges?.[selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId]?.markerEnd?.type || 'arrowclosed'}
+                        onChange={(e) => {
+                          const viewKey = structure.views[viewIndex]?.key || 'default';
+                          const edgeKey = selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId;
+                          const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                          const updatedEdges = { ...currentViewData.edges };
+                          const currentMarker = updatedEdges[edgeKey]?.markerEnd || { width: 20, height: 20 };
+                          updatedEdges[edgeKey] = {
+                            ...updatedEdges[edgeKey],
+                            markerEnd: { ...currentMarker, type: e.target.value }
+                          };
+                          setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, edges: updatedEdges } }));
+                        }}
+                      >
+                        <option value="arrow">Arrow (Open)</option>
+                        <option value="arrowclosed">Arrow (Closed)</option>
+                        <option value="circle">Circle</option>
+                        <option value="diamond">Diamond</option>
+                        <option value="none">None</option>
+                      </select>
+                    </div>
+                    <div className="field">
+                      <span className="label">Arrowhead Size ({viewPositions[structure.views[viewIndex]?.key || 'default']?.edges?.[selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId]?.markerEnd?.width || 20})</span>
+                      <input
+                        type="range"
+                        min="5"
+                        max="50"
+                        step="1"
+                        className="input"
+                        value={viewPositions[structure.views[viewIndex]?.key || 'default']?.edges?.[selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId]?.markerEnd?.width || 20}
+                        onChange={(e) => {
+                          const viewKey = structure.views[viewIndex]?.key || 'default';
+                          const edgeKey = selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId;
+                          const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                          const updatedEdges = { ...currentViewData.edges };
+                          const currentMarker = updatedEdges[edgeKey]?.markerEnd || { type: MarkerType.ArrowClosed };
+                          const size = parseInt(e.target.value);
+                          updatedEdges[edgeKey] = {
+                            ...updatedEdges[edgeKey],
+                            markerEnd: { ...currentMarker, width: size, height: size }
+                          };
+                          setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, edges: updatedEdges } }));
+                        }}
+                      />
+                    </div>
+                    <button
+                      className="btn btn-secondary"
+                      style={{ marginTop: '0.5rem', justifyContent: 'center' }}
+                      onClick={() => {
+                        const viewKey = structure.views[viewIndex]?.key || 'default';
+                        const edgeKey = selectedElement.data.data.sourceId + '->' + selectedElement.data.data.targetId;
+                        const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                        const updatedEdges = { ...currentViewData.edges };
+                        delete updatedEdges[edgeKey];
+                        setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, edges: updatedEdges } }));
+                      }}
                     >
-                      <option value="normal">Normal</option>
-                      <option value="dotted">Dotted</option>
-                      <option value="dashed">Dashed</option>
-                    </select>
+                      Reset to Default
+                    </button>
                   </div>
                 </div>
-              </div>
+              ) : (
+                <div className="section">
+                  <div className="section-title"><Box size={12} /> Element Properties</div>
+                  <div className="control-group">
+                    <div style={{ fontSize: '12px', color: 'var(--text-primary)' }}>
+                      <strong>Name:</strong> {selectedElement.data.name}
+                    </div>
+                    <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>
+                      <strong>ID:</strong> {selectedElement.id}
+                    </div>
+
+                    <div className="field">
+                      <span className="label">Description</span>
+                      <textarea
+                        className="input"
+                        style={{ minHeight: '60px', resize: 'vertical' }}
+                        value={selectedElement.data.description || ''}
+                        onChange={(e) => {
+                          const viewKey = structure.views[viewIndex]?.key || 'default';
+                          const nodeName = selectedElement.data.name;
+                          const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                          const updatedNodes = { ...currentViewData.nodes };
+                          updatedNodes[nodeName] = {
+                            ...updatedNodes[nodeName],
+                            description: e.target.value
+                          };
+                          setSelectedElement(prev => ({ ...prev, data: { ...prev.data, description: e.target.value } }));
+                          setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, nodes: updatedNodes } }));
+                        }}
+                      />
+                    </div>
+
+                    <div className="field">
+                      <span className="label">Technology</span>
+                      <input
+                        className="input"
+                        value={selectedElement.data.technology || ''}
+                        onChange={(e) => {
+                          const viewKey = structure.views[viewIndex]?.key || 'default';
+                          const nodeName = selectedElement.data.name;
+                          const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                          const updatedNodes = { ...currentViewData.nodes };
+                          updatedNodes[nodeName] = {
+                            ...updatedNodes[nodeName],
+                            technology: e.target.value
+                          };
+                          setSelectedElement(prev => ({ ...prev, data: { ...prev.data, technology: e.target.value } }));
+                          setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, nodes: updatedNodes } }));
+                        }}
+                      />
+                    </div>
+
+                    <div className="field">
+                      <span className="label">Background Color</span>
+                      <div className="color-input-wrapper">
+                        <div
+                          className="color-swatch"
+                          style={{
+                            background: viewPositions[structure.views[viewIndex]?.key || 'default']?.nodes?.[selectedElement.data.name]?.style?.backgroundColor ||
+                              (selectedElement.data.tags?.includes('Database') ? DEFAULT_COLORS.database :
+                                selectedElement.data.tags?.includes('Existing System') ? DEFAULT_COLORS.existing :
+                                  DEFAULT_COLORS[selectedElement.data.type] || DEFAULT_COLORS.system)
+                          }}
+                        ></div>
+                        <input
+                          className="input"
+                          style={{ flex: 1 }}
+                          value={viewPositions[structure.views[viewIndex]?.key || 'default']?.nodes?.[selectedElement.data.name]?.style?.backgroundColor || ''}
+                          placeholder={selectedElement.data.tags?.includes('Database') ? DEFAULT_COLORS.database :
+                            selectedElement.data.tags?.includes('Existing System') ? DEFAULT_COLORS.existing :
+                              DEFAULT_COLORS[selectedElement.data.type] || DEFAULT_COLORS.system}
+                          onChange={(e) => {
+                            const viewKey = structure.views[viewIndex]?.key || 'default';
+                            const nodeName = selectedElement.data.name;
+                            const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                            const updatedNodes = { ...currentViewData.nodes };
+                            updatedNodes[nodeName] = {
+                              ...updatedNodes[nodeName],
+                              style: { ...updatedNodes[nodeName]?.style, backgroundColor: e.target.value }
+                            };
+                            setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, nodes: updatedNodes } }));
+                          }}
+                        />
+                      </div>
+                      <div className="color-palette" style={{ display: 'flex', gap: '4px', marginTop: '4px', flexWrap: 'wrap' }}>
+                        {PALETTE.map(c => (
+                          <div
+                            key={c}
+                            className="palette-swatch"
+                            style={{ width: '16px', height: '16px', borderRadius: '4px', background: c, cursor: 'pointer', border: '1px solid var(--border)' }}
+                            onClick={() => {
+                              const viewKey = structure.views[viewIndex]?.key || 'default';
+                              const nodeName = selectedElement.data.name;
+                              const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                              const updatedNodes = { ...currentViewData.nodes };
+                              updatedNodes[nodeName] = {
+                                ...updatedNodes[nodeName],
+                                style: { ...updatedNodes[nodeName]?.style, backgroundColor: c }
+                              };
+                              setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, nodes: updatedNodes } }));
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="field">
+                      <span className="label">Border Color</span>
+                      <div className="color-input-wrapper">
+                        <div
+                          className="color-swatch"
+                          style={{
+                            background: viewPositions[structure.views[viewIndex]?.key || 'default']?.nodes?.[selectedElement.data.name]?.style?.borderColor ||
+                              (selectedElement.data.tags?.includes('Database') ? DEFAULT_COLORS.database :
+                                selectedElement.data.tags?.includes('Existing System') ? DEFAULT_COLORS.existing :
+                                  DEFAULT_COLORS[selectedElement.data.type] || DEFAULT_COLORS.system)
+                          }}
+                        ></div>
+                        <input
+                          className="input"
+                          style={{ flex: 1 }}
+                          value={viewPositions[structure.views[viewIndex]?.key || 'default']?.nodes?.[selectedElement.data.name]?.style?.borderColor || ''}
+                          placeholder={selectedElement.data.tags?.includes('Database') ? DEFAULT_COLORS.database :
+                            selectedElement.data.tags?.includes('Existing System') ? DEFAULT_COLORS.existing :
+                              DEFAULT_COLORS[selectedElement.data.type] || DEFAULT_COLORS.system}
+                          onChange={(e) => {
+                            const viewKey = structure.views[viewIndex]?.key || 'default';
+                            const nodeName = selectedElement.data.name;
+                            const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                            const updatedNodes = { ...currentViewData.nodes };
+                            updatedNodes[nodeName] = {
+                              ...updatedNodes[nodeName],
+                              style: { ...updatedNodes[nodeName]?.style, borderColor: e.target.value }
+                            };
+                            setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, nodes: updatedNodes } }));
+                          }}
+                        />
+                      </div>
+                      <div className="color-palette" style={{ display: 'flex', gap: '4px', marginTop: '4px', flexWrap: 'wrap' }}>
+                        {PALETTE.map(c => (
+                          <div
+                            key={c}
+                            className="palette-swatch"
+                            style={{ width: '16px', height: '16px', borderRadius: '4px', background: c, cursor: 'pointer', border: '1px solid var(--border)' }}
+                            onClick={() => {
+                              const viewKey = structure.views[viewIndex]?.key || 'default';
+                              const nodeName = selectedElement.data.name;
+                              const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                              const updatedNodes = { ...currentViewData.nodes };
+                              updatedNodes[nodeName] = {
+                                ...updatedNodes[nodeName],
+                                style: { ...updatedNodes[nodeName]?.style, borderColor: c }
+                              };
+                              setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, nodes: updatedNodes } }));
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="field">
+                      <span className="label">Shape</span>
+                      <select
+                        className="select"
+                        value={viewPositions[structure.views[viewIndex]?.key || 'default']?.nodes?.[selectedElement.data.name]?.style?.shape || ''}
+                        onChange={(e) => {
+                          const viewKey = structure.views[viewIndex]?.key || 'default';
+                          const nodeName = selectedElement.data.name;
+                          const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                          const updatedNodes = { ...currentViewData.nodes };
+                          updatedNodes[nodeName] = {
+                            ...updatedNodes[nodeName],
+                            style: { ...updatedNodes[nodeName]?.style, shape: e.target.value || undefined }
+                          };
+                          setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, nodes: updatedNodes } }));
+                        }}
+                      >
+                        <option value="">Default</option>
+                        <option value="rectangle">Rectangle</option>
+                        <option value="rounded-rectangle">Rounded Rectangle</option>
+                        <option value="cylinder">Cylinder</option>
+                      </select>
+                    </div>
+
+                    <div className="field">
+                      <span className="label">Text Color</span>
+                      <div className="color-input-wrapper">
+                        <div
+                          className="color-swatch"
+                          style={{
+                            background: viewPositions[structure.views[viewIndex]?.key || 'default']?.nodes?.[selectedElement.data.name]?.style?.color || '#ffffff'
+                          }}
+                        ></div>
+                        <input
+                          className="input"
+                          style={{ flex: 1 }}
+                          value={viewPositions[structure.views[viewIndex]?.key || 'default']?.nodes?.[selectedElement.data.name]?.style?.color || ''}
+                          placeholder="#ffffff"
+                          onChange={(e) => {
+                            const viewKey = structure.views[viewIndex]?.key || 'default';
+                            const nodeName = selectedElement.data.name;
+                            const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                            const updatedNodes = { ...currentViewData.nodes };
+                            updatedNodes[nodeName] = {
+                              ...updatedNodes[nodeName],
+                              style: { ...updatedNodes[nodeName]?.style, color: e.target.value }
+                            };
+                            setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, nodes: updatedNodes } }));
+                          }}
+                        />
+                      </div>
+                      <div className="color-palette" style={{ display: 'flex', gap: '4px', marginTop: '4px', flexWrap: 'wrap' }}>
+                        {PALETTE.map(c => (
+                          <div
+                            key={c}
+                            className="palette-swatch"
+                            style={{ width: '16px', height: '16px', borderRadius: '4px', background: c, cursor: 'pointer', border: '1px solid var(--border)' }}
+                            onClick={() => {
+                              const viewKey = structure.views[viewIndex]?.key || 'default';
+                              const nodeName = selectedElement.data.name;
+                              const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                              const updatedNodes = { ...currentViewData.nodes };
+                              updatedNodes[nodeName] = {
+                                ...updatedNodes[nodeName],
+                                style: { ...updatedNodes[nodeName]?.style, color: c }
+                              };
+                              setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, nodes: updatedNodes } }));
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="field">
+                      <span className="label">Border Style</span>
+                      <select
+                        className="select"
+                        value={viewPositions[structure.views[viewIndex]?.key || 'default']?.nodes?.[selectedElement.data.name]?.style?.borderStyle || ''}
+                        onChange={(e) => {
+                          const viewKey = structure.views[viewIndex]?.key || 'default';
+                          const nodeName = selectedElement.data.name;
+                          const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                          const updatedNodes = { ...currentViewData.nodes };
+                          updatedNodes[nodeName] = {
+                            ...updatedNodes[nodeName],
+                            style: { ...updatedNodes[nodeName]?.style, borderStyle: e.target.value || undefined }
+                          };
+                          setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, nodes: updatedNodes } }));
+                        }}
+                      >
+                        <option value="">Default</option>
+                        <option value="solid">Solid</option>
+                        <option value="dashed">Dashed</option>
+                        <option value="dotted">Dotted</option>
+                      </select>
+                    </div>
+
+                    <div className="field">
+                      <span className="label">Border Width</span>
+                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                        <input
+                          type="range"
+                          min="1"
+                          max="10"
+                          step="1"
+                          style={{ flex: 1 }}
+                          value={viewPositions[structure.views[viewIndex]?.key || 'default']?.nodes?.[selectedElement.data.name]?.style?.borderWidth || 2}
+                          onChange={(e) => {
+                            const viewKey = structure.views[viewIndex]?.key || 'default';
+                            const nodeName = selectedElement.data.name;
+                            const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                            const updatedNodes = { ...currentViewData.nodes };
+                            updatedNodes[nodeName] = {
+                              ...updatedNodes[nodeName],
+                              style: { ...updatedNodes[nodeName]?.style, borderWidth: parseInt(e.target.value) }
+                            };
+                            setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, nodes: updatedNodes } }));
+                          }}
+                        />
+                        <input
+                          type="number"
+                          className="input"
+                          style={{ width: '50px', padding: '2px 4px' }}
+                          min="1"
+                          max="20"
+                          value={viewPositions[structure.views[viewIndex]?.key || 'default']?.nodes?.[selectedElement.data.name]?.style?.borderWidth || 2}
+                          onChange={(e) => {
+                            const viewKey = structure.views[viewIndex]?.key || 'default';
+                            const nodeName = selectedElement.data.name;
+                            const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                            const updatedNodes = { ...currentViewData.nodes };
+                            updatedNodes[nodeName] = {
+                              ...updatedNodes[nodeName],
+                              style: { ...updatedNodes[nodeName]?.style, borderWidth: parseInt(e.target.value) || 2 }
+                            };
+                            setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, nodes: updatedNodes } }));
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      className="btn btn-secondary"
+                      style={{ marginTop: '0.5rem', justifyContent: 'center' }}
+                      onClick={() => {
+                        const viewKey = structure.views[viewIndex]?.key || 'default';
+                        const nodeName = selectedElement.data.name;
+                        const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
+                        const updatedNodes = { ...currentViewData.nodes };
+                        if (updatedNodes[nodeName]) {
+                          const { style, ...rest } = updatedNodes[nodeName];
+                          updatedNodes[nodeName] = rest;
+                        }
+                        setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, nodes: updatedNodes } }));
+                      }}
+                    >
+                      Reset Style
+                    </button>
+
+                    <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '1rem' }}>
+                      Drag the element to update its position.
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
           </aside>
         )}

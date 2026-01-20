@@ -226,6 +226,17 @@ body {
   border-color: var(--accent);
 }
 
+.input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: none;
+}
+
+.input[type="number"]::-webkit-outer-spin-button,
+.input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
 .color-input-wrapper {
   display: flex;
   align-items: center;
@@ -605,6 +616,41 @@ body {
   background: linear-gradient(135deg, #85bbf0 0%, #a3cef5 100%);
   border-color: #a3cef5;
   color: #0f172a;
+}
+
+/* Cylinder Visuals */
+.c4-node.cylinder {
+  border-radius: 0 !important;
+  border-top: none !important;
+  border-bottom: none !important;
+  overflow: visible !important;
+}
+
+.cylinder-top,
+.cylinder-bottom {
+  position: absolute;
+  left: -2px;
+  right: -2px;
+  height: 30px;
+  border: 2px solid;
+  border-radius: 50%;
+  border-color: inherit;
+  background-color: inherit;
+}
+
+.cylinder-top {
+  top: -15px;
+  z-index: 10;
+}
+
+.cylinder-bottom {
+  bottom: -15px;
+  z-index: -1;
+}
+
+.cylinder.selected .cylinder-top,
+.cylinder.selected .cylinder-bottom {
+  border-color: var(--accent) !important;
 }
 
 .c4-component .c4-node-label {
