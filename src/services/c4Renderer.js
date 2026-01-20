@@ -59,13 +59,40 @@ export const calculateGroupBounds = (nodes) => {
 /**
  * Convert DSL structure to React Flow nodes and edges
  */
-export const dslToReactFlow = (structure, positions = { nodes: {}, edges: {} }, viewIndex = 0, edgeStyle = {}) => {
+export const dslToReactFlow = (structure, finalPositions, viewIndex = 0, edgeStyle = {}, presentationMode = { active: false, stepIndex: 0 }) => {
+    // Re-map positions argument to handle both old/new patterns in callers
+    const positions = finalPositions?.nodes ? finalPositions : { nodes: finalPositions || {}, edges: {} };
     const {
         color = '#94a3b8',
         labelColor = '#94a3b8',
         fontSize = 11,
         lineType = 'normal'
     } = edgeStyle;
+
+    const currentView = structure.views[viewIndex] || { type: 'systemcontext', includes: ['*'], excludes: [] };
+
+    // Helper to check presentation visibility (only for dynamic views in presentation mode)
+    const isElementInPresentationStep = (element) => {
+        if (!presentationMode.active || currentView.type !== 'dynamic') return true;
+        const currentStep = currentView.steps?.[presentationMode.stepIndex];
+        if (!currentStep) return false;
+
+        console.log('[Presentation] Checking element:', element.name, 'against step:', currentStep.source, '->', currentStep.target);
+
+        const stepSourceSlug = slugify(currentStep.source);
+        const stepTargetSlug = slugify(currentStep.target);
+
+        // Element IDs might include type suffixes e.g. "spa_container"
+        // We need to check if the element matches source or target
+
+        // Direct name/baseId match
+        if (element.name === currentStep.source || element.name === currentStep.target) return true;
+        if (element.baseId === stepSourceSlug || element.baseId === stepTargetSlug) return true;
+
+
+
+        return false;
+    };
 
     const getDashArray = (type) => {
         if (type === 'dotted') return '2, 2';
@@ -74,10 +101,9 @@ export const dslToReactFlow = (structure, positions = { nodes: {}, edges: {} }, 
     };
 
     const strokeDasharray = getDashArray(lineType);
-    const currentView = structure.views[viewIndex] || { type: 'systemcontext', includes: ['*'], excludes: [] };
+
     const viewType = currentView.type;
     const viewTarget = currentView.target;
-    // Normalize target ID for consistent lookup
     const targetBaseId = slugify(viewTarget);
 
     const includes = currentView.includes || [];
@@ -189,9 +215,19 @@ export const dslToReactFlow = (structure, positions = { nodes: {}, edges: {} }, 
     if (viewType === 'dynamic') {
         const steps = currentView.steps || [];
         steps.forEach(step => {
+            const stepSourceSlug = slugify(step.source);
+            const stepTargetSlug = slugify(step.target);
+
             const matches = allElements.filter(el =>
-                el.baseId === step.source || el.name === step.source || el.id === step.source ||
-                el.baseId === step.target || el.name === step.target || el.id === step.target
+                el.baseId === stepSourceSlug ||
+                el.name === step.source ||
+                el.id === step.source ||
+                el.id === stepSourceSlug + '_' + el.c4Type ||
+
+                el.baseId === stepTargetSlug ||
+                el.name === step.target ||
+                el.id === step.target ||
+                el.id === stepTargetSlug + '_' + el.c4Type
             );
             matches.forEach(m => visibleIds.add(m.id));
         });
@@ -233,6 +269,21 @@ export const dslToReactFlow = (structure, positions = { nodes: {}, edges: {} }, 
 
         const hasVisibleChildren = allElements.some(child => child.parentId === nodeId && visibleIds.has(child.id));
 
+        // Presentation Mode Logic for Nodes
+        // Don't grey out nodes - just highlight the active ones
+        const isActiveNode = presentationMode.active && viewType === 'dynamic' && isElementInPresentationStep(el);
+
+        const style = { ...customStyle };
+        if (isActiveNode) {
+            // Highlight active nodes with blue border and glow
+            style.boxShadow = '0 0 0 6px rgba(59, 130, 246, 0.8), 0 0 30px rgba(59, 130, 246, 0.6)';
+            style.borderWidth = '4px';
+            style.borderColor = '#3b82f6';
+            style.borderStyle = 'solid';
+            style.zIndex = 10;
+        }
+        // All other nodes remain normal - no greying out
+
         nodes.push({
             id: nodeId,
             type: hasVisibleChildren ? 'group' : type,
@@ -245,36 +296,64 @@ export const dslToReactFlow = (structure, positions = { nodes: {}, edges: {} }, 
                 name: el.name,
                 baseId: el.baseId,
                 type: type,
-                style: customStyle
+                style: style
             },
             width: NODE_WIDTH,
-            height: NODE_HEIGHT
+            height: NODE_HEIGHT,
+            style: { zIndex: isActiveNode ? 10 : 1 } // Active nodes pop to top
         });
 
         if (el.parentId && visibleIds.has(el.parentId)) {
             const lastNode = nodes[nodes.length - 1];
             lastNode.parentNode = el.parentId;
-            // Removed extent: 'parent' to allow dragging out for reparenting
         }
     });
+
 
     // 6. Filter and Create edges
     if (viewType === 'dynamic') {
         const steps = currentView.steps || [];
         steps.forEach((step, index) => {
-            const sourceNode = nodes.find(n => n.data.baseId === step.source || n.data.name === step.source || n.id === step.source);
-            const targetNode = nodes.find(n => n.data.baseId === step.target || n.data.name === step.target || n.id === step.target);
+            const stepSourceSlug = slugify(step.source);
+            const stepTargetSlug = slugify(step.target);
+
+            const sourceNode = nodes.find(n =>
+                n.data.baseId === stepSourceSlug ||
+                n.data.name === step.source ||
+                n.id === step.source ||
+                n.id === stepSourceSlug + '_' + n.data.type
+            );
+            const targetNode = nodes.find(n =>
+                n.data.baseId === stepTargetSlug ||
+                n.data.name === step.target ||
+                n.id === step.target ||
+                n.id === stepTargetSlug + '_' + n.data.type
+            );
 
             if (sourceNode && targetNode) {
                 const edgeKey = `${sourceNode.id}->${targetNode.id}`;
                 const specificStyle = (positions.edges && positions.edges[edgeKey]) || {};
 
-                const finalColor = specificStyle.color || color;
-                const finalLabelColor = specificStyle.labelColor || labelColor;
+                // Presentation Mode Logic for Edges
+                const isCurrentStep = presentationMode.active && index === presentationMode.stepIndex;
+                const isPastStep = presentationMode.active && index < presentationMode.stepIndex;
+                const isFutureStep = presentationMode.active && index > presentationMode.stepIndex;
+
+                let finalColor = specificStyle.color || color;
+                if (isFutureStep) {
+                    // Future steps are hidden
+                    finalColor = '#e2e8f0';
+                } else if (isCurrentStep) {
+                    // Current step: bright blue
+                    finalColor = '#3b82f6';
+                }
+                // Past steps keep their normal color
+
+                const finalLabelColor = isFutureStep ? '#cbd5e1' : (specificStyle.labelColor || labelColor);
                 const finalFontSize = specificStyle.fontSize || fontSize;
                 const finalLineType = specificStyle.lineType || lineType;
                 const finalDashArray = getDashArray(finalLineType);
-                const finalThickness = specificStyle.thickness || 3;
+                const finalThickness = isCurrentStep ? 4 : (specificStyle.thickness || 3);
                 const getMarkerType = (type) => {
                     if (type === 'none') return null;
                     if (type === 'arrow') return MarkerType.Arrow;
@@ -284,17 +363,16 @@ export const dslToReactFlow = (structure, positions = { nodes: {}, edges: {} }, 
                     return MarkerType.ArrowClosed;
                 };
 
-                const markerType = getMarkerType(specificStyle.markerEnd?.type || 'arrowclosed');
-                const markerEnd = markerType ? (specificStyle.markerEnd ? {
-                    ...specificStyle.markerEnd,
+                const markerTypeString = specificStyle.markerEnd?.type || 'arrowclosed';
+                const markerType = getMarkerType(markerTypeString);
+
+                const markerEnd = markerType ? {
                     type: markerType,
-                    color: specificStyle.markerEnd.color || finalColor
-                } : {
-                    type: MarkerType.ArrowClosed,
                     width: 20,
                     height: 20,
-                    color: finalColor
-                }) : undefined;
+                    color: finalColor,
+                    ...(specificStyle.markerEnd || {})
+                } : undefined;
 
                 edges.push({
                     id: `step-${index}-${sourceNode.id}-${targetNode.id}`,
@@ -303,11 +381,17 @@ export const dslToReactFlow = (structure, positions = { nodes: {}, edges: {} }, 
                     sourceHandle: 'source',
                     targetHandle: 'target',
                     label: `${index + 1}. ${step.description}`,
-                    type: 'smoothstep',
-                    animated: true,
-                    style: { stroke: finalColor, strokeWidth: finalThickness, strokeDasharray: finalDashArray },
-                    labelStyle: { fill: finalLabelColor, fontSize: finalFontSize + 2, fontWeight: 'bold' },
-                    labelBgStyle: { fill: 'var(--bg-primary)', fillOpacity: 0.8 },
+                    type: 'default',
+                    animated: isCurrentStep, // Only animate current step
+                    style: {
+                        stroke: finalColor,
+                        strokeWidth: finalThickness,
+                        strokeDasharray: finalDashArray,
+                        opacity: isFutureStep ? 0 : 1, // Hide future, show past and current
+                        zIndex: isCurrentStep ? 20 : 0
+                    },
+                    labelStyle: { fill: finalLabelColor, fontSize: finalFontSize + 2, fontWeight: 'bold', opacity: isFutureStep ? 0 : 1 },
+                    labelBgStyle: { fill: 'var(--bg-primary)', fillOpacity: isFutureStep ? 0 : 0.8 },
                     markerEnd,
                     data: { sourceId: sourceNode.id, targetId: targetNode.id }
                 });
@@ -316,7 +400,13 @@ export const dslToReactFlow = (structure, positions = { nodes: {}, edges: {} }, 
     } else {
         relationships.forEach((rel, index) => {
             const findVisibleAncestor = (idOrName) => {
-                const el = allElements.find(e => e.baseId === idOrName || e.name === idOrName || e.id === idOrName);
+                const slug = slugify(idOrName);
+                const el = allElements.find(e =>
+                    e.baseId === slug ||
+                    e.name === idOrName ||
+                    e.id === idOrName ||
+                    e.id === slug + '_' + e.c4Type
+                );
                 if (!el) return null;
 
                 if (visibleIds.has(el.id)) {

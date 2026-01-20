@@ -15,7 +15,10 @@ const SystemNode = ({ data, selected }) => {
                 color: nodeStyle.color,
                 borderStyle: nodeStyle.borderStyle,
                 borderWidth: nodeStyle.borderWidth ? `${nodeStyle.borderWidth}px` : undefined,
-                borderRadius: shape === 'rounded-rectangle' ? '12px' : shape === 'cylinder' ? '0' : '4px'
+                borderRadius: shape === 'rounded-rectangle' ? '12px' : shape === 'cylinder' ? '0' : '4px',
+                opacity: nodeStyle.opacity,
+                filter: nodeStyle.filter,
+                boxShadow: nodeStyle.boxShadow
             }}
         >
             {shape === 'cylinder' && (

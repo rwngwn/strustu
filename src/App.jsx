@@ -24,7 +24,9 @@ import {
   Eye,
   EyeOff,
   PanelLeftClose,
-  PanelRightClose
+  PanelRightClose,
+  ChevronLeft,
+  Upload
 } from 'lucide-react';
 import ReactFlow, {
   Background,
@@ -58,21 +60,8 @@ const nodeTypes = {
 };
 
 import initialPositions from './data/positions.json';
+import { DEFAULT_COLORS, PALETTE } from './constants/colors';
 
-const DEFAULT_COLORS = {
-  person: '#08427b',
-  system: '#1168bd',
-  container: '#438dd5',
-  component: '#85bbf0',
-  group: '#f8fafc',
-  existing: '#64748b',
-  database: '#8b5cf6'
-};
-
-const PALETTE = [
-  '#1168bd', '#08427b', '#438dd5', '#85bbf0', '#8b5cf6', '#64748b',
-  '#ffffff', '#000000', '#ef4444', '#22c55e', '#eab308'
-];
 
 function App() {
   const [dsl, setDsl] = useState(DEFAULT_DSL);
@@ -107,6 +96,8 @@ function App() {
     lineType: 'dashed'
   });
 
+  const [presentationMode, setPresentationMode] = useState({ active: false, stepIndex: 0 });
+
   // React Flow state
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
@@ -117,6 +108,11 @@ function App() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  // Reset presentation mode when switching views
+  useEffect(() => {
+    setPresentationMode({ active: false, stepIndex: 0 });
+  }, [viewIndex]);
 
   // Auto-save to LocalStorage
   useEffect(() => {
@@ -157,7 +153,7 @@ function App() {
     const currentViewData = viewPositions[currentViewKey] || { nodes: {}, edges: {} };
     const normalizedViewData = currentViewData.nodes ? currentViewData : { nodes: currentViewData, edges: {} };
 
-    let { nodes: newNodes, edges: newEdges } = dslToReactFlow(structure, normalizedViewData, viewIndex, edgeStyle);
+    let { nodes: newNodes, edges: newEdges } = dslToReactFlow(structure, normalizedViewData, viewIndex, edgeStyle, presentationMode);
 
     // Bootstrap positions if not present AND we have elements to work with
     const hasElements = structure.people.length > 0 || structure.systems.length > 0;
@@ -194,7 +190,7 @@ function App() {
 
     setNodes(newNodes);
     setEdges(newEdges);
-  }, [structure, viewIndex, viewPositions]);
+  }, [structure, viewIndex, viewPositions, presentationMode, edgeStyle]);
 
   const toggleTheme = () => {
     setTheme(prev => prev === 'dark' ? 'light' : 'dark');
@@ -304,11 +300,11 @@ function App() {
     });
   };
 
-  const onNodeClick = (event, node) => {
+  const onNodeClick = (_, node) => {
     setSelectedElement({ id: node.id, type: 'node', data: node.data });
   };
 
-  const onEdgeClick = (event, edge) => {
+  const onEdgeClick = (_, edge) => {
     setSelectedElement({ id: edge.id, type: 'edge', data: edge });
   };
 
@@ -615,7 +611,7 @@ function App() {
                       onChange={(value) => {
                         try {
                           setViewPositions(JSON.parse(value));
-                        } catch (e) {
+                        } catch {
                           // Ignore invalid JSON while typing
                         }
                       }}
@@ -644,11 +640,55 @@ function App() {
         {showPreview && (
           <section className="preview-container">
             <div className="preview-toolbar">
-              <div className="status" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+              <div className="status" style={{ color: 'var(--text-primary)', fontWeight: 600, flex: 1 }}>
                 {structure.views[viewIndex] ? structure.views[viewIndex].key : 'Preview'}
               </div>
+
+              {structure.views[viewIndex]?.type === 'dynamic' && (
+                <button
+                  className={`btn ${presentationMode.active ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => setPresentationMode(prev => ({ active: !prev.active, stepIndex: 0 }))}
+                  title="Toggle Presentation Mode"
+                >
+                  <Monitor size={14} /> Present
+                </button>
+              )}
             </div>
             <div className="react-flow-wrapper" style={{ height: 'calc(100% - 60px)' }}>
+              {/* Presentation Mode Controls */}
+              {presentationMode.active && structure.views[viewIndex]?.type === 'dynamic' && (
+                <div className="presentation-controls">
+                  <div className="step-counter">
+                    Step {presentationMode.stepIndex + 1} / {structure.views[viewIndex]?.steps?.length || 0}
+                  </div>
+                  <div className="control-buttons">
+                    <button
+                      className="btn btn-secondary"
+                      disabled={presentationMode.stepIndex === 0}
+                      onClick={() => setPresentationMode(prev => ({ ...prev, stepIndex: Math.max(0, prev.stepIndex - 1) }))}
+                    >
+                      <ChevronLeft size={16} /> Previous
+                    </button>
+                    <button
+                      className="btn btn-primary"
+                      disabled={presentationMode.stepIndex >= (structure.views[viewIndex]?.steps?.length || 0) - 1}
+                      onClick={() => setPresentationMode(prev => ({ ...prev, stepIndex: Math.min((structure.views[viewIndex]?.steps?.length || 0) - 1, prev.stepIndex + 1) }))}
+                    >
+                      Next <ChevronRight size={16} />
+                    </button>
+                    <button
+                      className="btn btn-danger"
+                      onClick={() => setPresentationMode({ active: false, stepIndex: 0 })}
+                    >
+                      Exit
+                    </button>
+                  </div>
+                  <div className="step-description">
+                    {structure.views[viewIndex]?.steps?.[presentationMode.stepIndex]?.description}
+                  </div>
+                </div>
+              )}
+
               <ReactFlow
                 nodes={nodes}
                 edges={edges}
@@ -1047,18 +1087,18 @@ function App() {
                           className="color-swatch"
                           style={{
                             background: viewPositions[structure.views[viewIndex]?.key || 'default']?.nodes?.[selectedElement.data.name]?.style?.backgroundColor ||
-                              (selectedElement.data.tags?.includes('Database') ? DEFAULT_COLORS.database :
-                                selectedElement.data.tags?.includes('Existing System') ? DEFAULT_COLORS.existing :
-                                  DEFAULT_COLORS[selectedElement.data.type] || DEFAULT_COLORS.system)
+                              (selectedElement.data.tags?.includes('Database') ? (DEFAULT_COLORS?.database || '#8b5cf6') :
+                                selectedElement.data.tags?.includes('Existing System') ? (DEFAULT_COLORS?.existing || '#64748b') :
+                                  (DEFAULT_COLORS?.[selectedElement.data.type] || DEFAULT_COLORS?.system || '#1168bd'))
                           }}
                         ></div>
                         <input
                           className="input"
                           style={{ flex: 1 }}
                           value={viewPositions[structure.views[viewIndex]?.key || 'default']?.nodes?.[selectedElement.data.name]?.style?.backgroundColor || ''}
-                          placeholder={selectedElement.data.tags?.includes('Database') ? DEFAULT_COLORS.database :
-                            selectedElement.data.tags?.includes('Existing System') ? DEFAULT_COLORS.existing :
-                              DEFAULT_COLORS[selectedElement.data.type] || DEFAULT_COLORS.system}
+                          placeholder={selectedElement.data.tags?.includes('Database') ? (DEFAULT_COLORS?.database || '#8b5cf6') :
+                            selectedElement.data.tags?.includes('Existing System') ? (DEFAULT_COLORS?.existing || '#64748b') :
+                              (DEFAULT_COLORS?.[selectedElement.data.type] || DEFAULT_COLORS?.system || '#1168bd')}
                           onChange={(e) => {
                             const viewKey = structure.views[viewIndex]?.key || 'default';
                             const nodeName = selectedElement.data.name;
@@ -1073,7 +1113,7 @@ function App() {
                         />
                       </div>
                       <div className="color-palette" style={{ display: 'flex', gap: '4px', marginTop: '4px', flexWrap: 'wrap' }}>
-                        {PALETTE.map(c => (
+                        {(PALETTE || []).map(c => (
                           <div
                             key={c}
                             className="palette-swatch"
@@ -1101,18 +1141,18 @@ function App() {
                           className="color-swatch"
                           style={{
                             background: viewPositions[structure.views[viewIndex]?.key || 'default']?.nodes?.[selectedElement.data.name]?.style?.borderColor ||
-                              (selectedElement.data.tags?.includes('Database') ? DEFAULT_COLORS.database :
-                                selectedElement.data.tags?.includes('Existing System') ? DEFAULT_COLORS.existing :
-                                  DEFAULT_COLORS[selectedElement.data.type] || DEFAULT_COLORS.system)
+                              (selectedElement.data.tags?.includes('Database') ? (DEFAULT_COLORS?.database || '#8b5cf6') :
+                                selectedElement.data.tags?.includes('Existing System') ? (DEFAULT_COLORS?.existing || '#64748b') :
+                                  (DEFAULT_COLORS?.[selectedElement.data.type] || DEFAULT_COLORS?.system || '#1168bd'))
                           }}
                         ></div>
                         <input
                           className="input"
                           style={{ flex: 1 }}
                           value={viewPositions[structure.views[viewIndex]?.key || 'default']?.nodes?.[selectedElement.data.name]?.style?.borderColor || ''}
-                          placeholder={selectedElement.data.tags?.includes('Database') ? DEFAULT_COLORS.database :
-                            selectedElement.data.tags?.includes('Existing System') ? DEFAULT_COLORS.existing :
-                              DEFAULT_COLORS[selectedElement.data.type] || DEFAULT_COLORS.system}
+                          placeholder={selectedElement.data.tags?.includes('Database') ? (DEFAULT_COLORS?.database || '#8b5cf6') :
+                            selectedElement.data.tags?.includes('Existing System') ? (DEFAULT_COLORS?.existing || '#64748b') :
+                              (DEFAULT_COLORS?.[selectedElement.data.type] || DEFAULT_COLORS?.system || '#1168bd')}
                           onChange={(e) => {
                             const viewKey = structure.views[viewIndex]?.key || 'default';
                             const nodeName = selectedElement.data.name;
@@ -1127,7 +1167,7 @@ function App() {
                         />
                       </div>
                       <div className="color-palette" style={{ display: 'flex', gap: '4px', marginTop: '4px', flexWrap: 'wrap' }}>
-                        {PALETTE.map(c => (
+                        {(PALETTE || []).map(c => (
                           <div
                             key={c}
                             className="palette-swatch"
@@ -1298,7 +1338,7 @@ function App() {
                         const currentViewData = viewPositions[viewKey] || { nodes: {}, edges: {} };
                         const updatedNodes = { ...currentViewData.nodes };
                         if (updatedNodes[nodeName]) {
-                          const { style, ...rest } = updatedNodes[nodeName];
+                          const { style: _style, ...rest } = updatedNodes[nodeName];
                           updatedNodes[nodeName] = rest;
                         }
                         setViewPositions(prev => ({ ...prev, [viewKey]: { ...currentViewData, nodes: updatedNodes } }));

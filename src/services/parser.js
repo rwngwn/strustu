@@ -29,7 +29,7 @@ export const parseDSLStructure = (dsl) => {
 
         // Generic element regex: [id = ] type "Name" ["Description"] ["Technology"]
         const getMatch = (type) => {
-            const regex = new RegExp(`(?:(\\w+)\\s*=\\s*)?${type}\\s+"([^"]+)"(?:\\s+"([^"]*)")?(?:\\s+"([^"]*)")?`, 'i');
+            const regex = new RegExp(`^(?:(\\w+)\\s*=\\s*)?${type}\\s+"([^"]+)"(?:\\s+"([^"]*)")?(?:\\s+"([^"]*)")?`, 'i');
             return trimmed.match(regex);
         };
 
@@ -149,12 +149,23 @@ export const parseDSLStructure = (dsl) => {
         // Extract Relationships: source -> target ["description"]
         const relationshipMatch = !elementFound && trimmed.match(/(\w+)\s*->\s*(\w+)(?:\s+"([^"]*)")?/i);
         if (relationshipMatch) {
-            structure.relationships.push({
-                source: relationshipMatch[1], // Use original ID/name for matching, but renderer will slugify
-                target: relationshipMatch[2],
-                description: relationshipMatch[3] || '',
-                line: index + 1
-            });
+            const parent = stack[stack.length - 1];
+            if (parent && parent.type === 'view' && parent.ref.type === 'dynamic') {
+                if (!parent.ref.steps) parent.ref.steps = [];
+                parent.ref.steps.push({
+                    source: relationshipMatch[1],
+                    target: relationshipMatch[2],
+                    description: relationshipMatch[3] || '',
+                    line: index + 1
+                });
+            } else {
+                structure.relationships.push({
+                    source: relationshipMatch[1],
+                    target: relationshipMatch[2],
+                    description: relationshipMatch[3] || '',
+                    line: index + 1
+                });
+            }
             elementFound = true;
         }
 
@@ -174,28 +185,17 @@ export const parseDSLStructure = (dsl) => {
             elementFound = true;
         }
 
-        // Extract Include/Exclude/Steps (within view blocks)
+        // Extract Include/Exclude (within view blocks)
         const includeMatch = !elementFound && trimmed.match(/include\s+(.+)/i);
         const excludeMatch = !elementFound && trimmed.match(/exclude\s+(.+)/i);
-        const dynamicStepMatch = !elementFound && trimmed.match(/(\w+)\s*->\s*(\w+)(?:\s+"([^"]*)")?/i);
 
-        if (includeMatch || excludeMatch || dynamicStepMatch) {
+        if (includeMatch || excludeMatch) {
             const parent = stack[stack.length - 1];
             if (parent && parent.type === 'view') {
-                if (includeMatch || excludeMatch) {
-                    const target = (includeMatch ? includeMatch[1] : excludeMatch[1]).trim();
-                    const items = target.split(/\s+/).map(s => s.trim());
-                    if (includeMatch) parent.ref.includes.push(...items);
-                    else parent.ref.excludes.push(...items);
-                } else if (dynamicStepMatch && parent.ref.type === 'dynamic') {
-                    if (!parent.ref.steps) parent.ref.steps = [];
-                    parent.ref.steps.push({
-                        source: dynamicStepMatch[1], // Original identifier
-                        target: dynamicStepMatch[2],
-                        description: dynamicStepMatch[3] || '',
-                        line: index + 1
-                    });
-                }
+                const target = (includeMatch ? includeMatch[1] : excludeMatch[1]).trim();
+                const items = target.split(/\s+/).map(s => s.trim());
+                if (includeMatch) parent.ref.includes.push(...items);
+                else parent.ref.excludes.push(...items);
             }
             elementFound = true;
         }
