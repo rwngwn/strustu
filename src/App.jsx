@@ -627,6 +627,8 @@ function App() {
                     setViewPositions={setViewPositions}
                     structure={structure}
                     viewIndex={viewIndex}
+                    isPositionMode={isPositionMode}
+                    togglePositionMode={togglePositionMode}
                   />
                 </div>
               </>
